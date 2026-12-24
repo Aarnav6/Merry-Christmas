@@ -18,6 +18,10 @@ export type FrameId = 'sofa' | 'bed' | 'balcony';
 
 export type CatId = 'mochi' | 'luna';
 
+export type CouchZone = 'living' | 'balcony';
+
+export type CouchTreat = 'coffee' | 'cake' | 'pasta';
+
 export interface AvatarAppearance {
   skin: string;
   hairStyle: HairStyle;

@@ -9,6 +9,8 @@ import type {
   AvatarPose,
   CatId,
   CatState,
+  CouchTreat,
+  CouchZone,
   FrameId,
   Gender,
   HairStyle,
@@ -28,6 +30,7 @@ const VALID_GENDER = new Set<Gender>(['girl', 'boy', 'other']);
 const VALID_FRAME_IDS = new Set<FrameId>(['sofa', 'bed', 'balcony']);
 const VALID_CAT_IDS = new Set<CatId>(['mochi', 'luna']);
 const VALID_POSES = new Set<AvatarPose>(['idle', 'walking', 'cuddling', 'balcony', 'sitting', 'balloon', 'petting', 'patting']);
+const VALID_TREATS = new Set<CouchTreat>(['coffee', 'cake', 'pasta']);
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const IMAGE_DATA_URL_RE = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 
@@ -563,6 +566,113 @@ async function startServer() {
           broadcast(room, {
             type: 'balloon:exit',
             partners: exited,
+          });
+          break;
+        }
+        case 'partner:sit': {
+          const active = Boolean(msg.active);
+          if (active) {
+            const other = Array.from(room.partners.values()).find((p) => p.state.id !== me.state.id);
+            const otherOnBalcony = other?.state.pose === 'sitting' && other.state.x >= 5.0;
+            const requested: CouchZone =
+              msg.couch === 'balcony' || msg.couch === 'living'
+                ? msg.couch
+                : otherOnBalcony
+                  ? 'balcony'
+                  : 'living';
+
+            me.state.pose = 'sitting';
+            me.state.bedSide = null;
+            if (requested === 'balcony') {
+              me.state.x = 7.04;
+              me.state.z = me.state.slot === 0 ? -0.11 : 0.55;
+              me.state.rotY = Math.PI * 0.54;
+            } else {
+              me.state.x = me.state.slot === 0 ? 0.66 : 1.34;
+              me.state.z = -2.35;
+              me.state.rotY = 0;
+            }
+            me.state.actionNonce += 1;
+            broadcast(room, {
+              type: 'partner:updated',
+              partner: me.state,
+              sitEvent: { name: me.state.name, couch: requested },
+            });
+          } else {
+            const wasBalcony = me.state.x >= 5.0;
+            me.state.pose = wasBalcony ? 'balcony' : 'idle';
+            me.state.bedSide = null;
+            if (wasBalcony) {
+              me.state.x = 7.62;
+              me.state.z = me.state.slot === 0 ? -0.11 : 0.55;
+              me.state.rotY = Math.PI * 0.54;
+            } else {
+              me.state.x = me.state.slot === 0 ? 0.66 : 1.34;
+              me.state.z = -1.55;
+              me.state.rotY = 0;
+            }
+            broadcast(room, {
+              type: 'partner:updated',
+              partner: me.state,
+            });
+          }
+          break;
+        }
+        case 'couch:treat': {
+          const treat = msg.treat as CouchTreat;
+          if (!VALID_TREATS.has(treat)) break;
+          const all = Array.from(room.partners.values());
+          const updatedPartners: PartnerState[] = [];
+
+          // Determine which couch the requester is seated on (default living sofa if standing)
+          const couchZone: CouchZone = me.state.pose === 'sitting' && me.state.x >= 5.0 ? 'balcony' : 'living';
+          const seatPartner = (p: ConnectedPartner) => {
+            p.state.pose = 'sitting';
+            p.state.bedSide = null;
+            if (couchZone === 'balcony') {
+              p.state.x = 7.04;
+              p.state.z = p.state.slot === 0 ? -0.11 : 0.55;
+              p.state.rotY = Math.PI * 0.54;
+            } else {
+              p.state.x = p.state.slot === 0 ? 0.66 : 1.34;
+              p.state.z = -2.35;
+              p.state.rotY = 0;
+            }
+            p.state.actionNonce += 1;
+            updatedPartners.push(p.state);
+          };
+
+          if (me.state.pose !== 'sitting') {
+            seatPartner(me);
+          }
+
+          const seatedGirl = all.find((p) => p.state.gender === 'girl' && p.state.pose === 'sitting');
+          const boyPartner = all.find((p) => p.state.gender === 'boy');
+          const isEating = treat === 'cake' || treat === 'pasta';
+          const feedMode = Boolean(isEating && seatedGirl && boyPartner);
+
+          // If a girl is sitting while eating, ensure the boy sits beside her on the couch to feed 1 bite!
+          if (feedMode && boyPartner) {
+            const boySameCouch =
+              boyPartner.state.pose === 'sitting' &&
+              (boyPartner.state.x >= 5.0 ? 'balcony' : 'living') === couchZone;
+            if (!boySameCouch) {
+              seatPartner(boyPartner);
+            }
+          }
+
+          broadcast(room, {
+            type: 'couch:treat',
+            treat,
+            byId: me.state.id,
+            byName: me.state.name,
+            feedMode,
+            giverId: feedMode && boyPartner ? boyPartner.state.id : me.state.id,
+            giverName: feedMode && boyPartner ? boyPartner.state.name : me.state.name,
+            receiverId: feedMode && seatedGirl ? seatedGirl.state.id : null,
+            receiverName: feedMode && seatedGirl ? seatedGirl.state.name : null,
+            couchZone,
+            partners: updatedPartners,
           });
           break;
         }

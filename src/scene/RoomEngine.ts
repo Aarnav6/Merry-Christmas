@@ -5,6 +5,8 @@ import type {
   AvatarPose,
   CatId,
   CatState,
+  CouchTreat,
+  CouchZone,
   FrameId,
   PartnerState,
   RoomSnapshot,
@@ -44,8 +46,13 @@ export interface EngineCallbacks {
   onCatClick: (catId: CatId) => void;
   onPartnerClick: (partnerId: string) => void;
   onBedClick: () => void;
+  onSofaClick?: (couch: CouchZone) => void;
   onCelebrationPhase?: (phase: 'fireworks' | 'happyChristmas' | 'iLoveYou' | 'done') => void;
   onBalloonPhase?: (phase: 'riding' | 'received' | 'done', info?: { giverName: string; receiverName: string }) => void;
+  onTreatPhase?: (
+    phase: 'feeding' | 'boyEating' | 'coffee' | 'soloEating' | 'done',
+    info?: { treat: CouchTreat; giverName: string; receiverName: string | null },
+  ) => void;
   onFireworkBurst?: (pitchOffset: number) => void;
   onContextLost?: () => void;
   onContextRestored?: () => void;
@@ -223,6 +230,29 @@ export class RoomEngine {
   private balloonFollowupA = false;
   private balloonFollowupB = false;
 
+  // Couch Treats (Coffee, Cake, Pasta — boy feeds 1 bite to girl then eats himself!)
+  private treatMugs: THREE.Group[] = [];
+  private treatMugSteams: { mesh: THREE.Mesh; offset: number }[][] = [];
+  private cakePlateGroup!: THREE.Group;
+  private pastaBowlGroup!: THREE.Group;
+  private treatForkGroup!: THREE.Group;
+  private forkCakeBite!: THREE.Mesh;
+  private forkPastaBite!: THREE.Group;
+  private activeTreat: {
+    treat: CouchTreat;
+    feedMode: boolean;
+    giverId: string;
+    giverName: string;
+    receiverId: string | null;
+    receiverName: string | null;
+    couchZone: CouchZone;
+    time: number;
+    duration: number;
+    fedFired: boolean;
+    boyAteFired: boolean;
+    coffeeSipFired: boolean;
+  } | null = null;
+
   // Avatar & interaction timers
   private localWalkTarget: { x: number; z: number } | null = null;
   private keysDown = new Set<string>();
@@ -333,6 +363,7 @@ export class RoomEngine {
     this.buildWallFrames();
     this.buildBalconyAndMoon(maxAniso);
     this.buildHotAirBalloon();
+    this.buildCouchTreatProps();
     this.buildCats();
     this.buildHeartPool();
     this.buildFireworkPool();
@@ -835,12 +866,16 @@ export class RoomEngine {
     seat.position.y = 0.36;
     seat.castShadow = true;
     seat.receiveShadow = true;
+    seat.userData = { sofaTarget: 'living' };
     sofa.add(seat);
+    this.interactiveTargets.push(seat);
 
     const back = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.62, 0.28), fabricMat);
     back.position.set(0, 0.72, -0.34);
     back.castShadow = true;
+    back.userData = { sofaTarget: 'living' };
     sofa.add(back);
+    this.interactiveTargets.push(back);
 
     for (const ax of [-1.06, 1.06]) {
       const arm = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.44, 0.95), fabricMat);
@@ -1265,7 +1300,9 @@ export class RoomEngine {
       const seatCushion = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.18, 0.78), couchFabric);
       seatCushion.position.set(0.04, 0.36, cz);
       seatCushion.receiveShadow = true;
+      seatCushion.userData = { sofaTarget: 'balcony' };
       couch.add(seatCushion);
+      this.interactiveTargets.push(seatCushion);
     }
 
     // Plush high angled backrest + two soft back cushions
@@ -1764,6 +1801,276 @@ export class RoomEngine {
     this.balloonGroup.add(this.bouquetGroup);
   }
 
+  private buildCouchTreatProps() {
+    // 1. Two cozy ceramic coffee mugs (Lavender & Pink favorites!) with rising steam puffs
+    const mugColors = ['#b799dc', '#ec8fb2'];
+    mugColors.forEach((col, i) => {
+      const mugGroup = new THREE.Group();
+      const mugMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.32, metalness: 0.05 });
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.046, 0.105, 16), mugMat);
+      mugGroup.add(body);
+      const rim = new THREE.Mesh(
+        new THREE.TorusGeometry(0.052, 0.006, 6, 16),
+        new THREE.MeshStandardMaterial({ color: '#f5efe6', roughness: 0.3 }),
+      );
+      rim.rotation.x = Math.PI / 2;
+      rim.position.y = 0.052;
+      mugGroup.add(rim);
+      const handle = new THREE.Mesh(new THREE.TorusGeometry(0.032, 0.0085, 8, 14, Math.PI * 1.15), mugMat);
+      handle.position.set(0.05, 0.005, 0);
+      handle.rotation.z = -Math.PI * 0.56;
+      mugGroup.add(handle);
+      const coffee = new THREE.Mesh(
+        new THREE.CircleGeometry(0.047, 14),
+        new THREE.MeshStandardMaterial({ color: '#3b2114', roughness: 0.22 }),
+      );
+      coffee.rotation.x = -Math.PI / 2;
+      coffee.position.y = 0.046;
+      mugGroup.add(coffee);
+
+      const steams: { mesh: THREE.Mesh; offset: number }[] = [];
+      for (let s = 0; s < 3; s++) {
+        const puff = new THREE.Mesh(
+          new THREE.SphereGeometry(0.022, 8, 8),
+          new THREE.MeshBasicMaterial({ color: '#fff8ee', transparent: true, opacity: 0.32, depthWrite: false }),
+        );
+        puff.position.set(0, 0.075 + s * 0.045, 0);
+        mugGroup.add(puff);
+        steams.push({ mesh: puff, offset: i * 1.3 + s * 0.9 });
+      }
+      this.treatMugSteams.push(steams);
+      mugGroup.visible = false;
+      this.scene.add(mugGroup);
+      this.treatMugs.push(mugGroup);
+    });
+
+    // 2. White porcelain dessert plate with a layered strawberry-cream cake slice!
+    this.cakePlateGroup = new THREE.Group();
+    const porcelainMat = new THREE.MeshStandardMaterial({ color: '#f7f2eb', roughness: 0.28, metalness: 0.04 });
+    const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.108, 0.024, 24), porcelainMat);
+    this.cakePlateGroup.add(plate);
+    const goldRim = new THREE.Mesh(
+      new THREE.TorusGeometry(0.143, 0.0045, 6, 24),
+      new THREE.MeshStandardMaterial({ color: '#d4ae6a', metalness: 0.85, roughness: 0.25 }),
+    );
+    goldRim.rotation.x = Math.PI / 2;
+    goldRim.position.y = 0.011;
+    this.cakePlateGroup.add(goldRim);
+
+    const slice = new THREE.Group();
+    slice.position.set(-0.01, 0.015, 0);
+    const spongeMat = new THREE.MeshStandardMaterial({ color: '#f0cfa0', roughness: 0.85 });
+    const creamMat = new THREE.MeshStandardMaterial({ color: '#fff6f0', roughness: 0.65 });
+    const berryIcingMat = new THREE.MeshStandardMaterial({ color: '#ec8fb2', roughness: 0.55 });
+
+    const wedgeGeo = new THREE.CylinderGeometry(0.095, 0.095, 0.036, 3, 1, false, 0, Math.PI * 0.62);
+    const bottomSponge = new THREE.Mesh(wedgeGeo, spongeMat);
+    bottomSponge.position.y = 0.018;
+    slice.add(bottomSponge);
+    const creamLayer = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.096, 0.096, 0.02, 3, 1, false, 0, Math.PI * 0.62),
+      creamMat,
+    );
+    creamLayer.position.y = 0.046;
+    slice.add(creamLayer);
+    const topSponge = new THREE.Mesh(wedgeGeo, spongeMat);
+    topSponge.position.y = 0.072;
+    slice.add(topSponge);
+    const frosting = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.097, 0.097, 0.018, 3, 1, false, 0, Math.PI * 0.62),
+      berryIcingMat,
+    );
+    frosting.position.y = 0.098;
+    slice.add(frosting);
+
+    // Cream rosette + fresh red strawberry on top
+    const rosette = new THREE.Mesh(new THREE.SphereGeometry(0.022, 10, 8), creamMat);
+    rosette.position.set(0.032, 0.114, 0.025);
+    slice.add(rosette);
+    const berry = new THREE.Mesh(
+      new THREE.ConeGeometry(0.02, 0.042, 10),
+      new THREE.MeshStandardMaterial({ color: '#cf2a41', roughness: 0.4 }),
+    );
+    berry.position.set(0.032, 0.138, 0.025);
+    berry.rotation.z = 0.25;
+    slice.add(berry);
+
+    this.cakePlateGroup.add(slice);
+    this.cakePlateGroup.visible = false;
+    this.scene.add(this.cakePlateGroup);
+
+    // 3. Warm ceramic pasta bowl with creamy tomato pasta swirls & fresh basil!
+    this.pastaBowlGroup = new THREE.Group();
+    const bowlMat = new THREE.MeshStandardMaterial({ color: '#f3ece2', roughness: 0.34 });
+    const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.088, 0.068, 22), bowlMat);
+    bowl.position.y = 0.03;
+    this.pastaBowlGroup.add(bowl);
+
+    const sauce = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.125, 0.11, 0.022, 20),
+      new THREE.MeshStandardMaterial({ color: '#d45a3d', roughness: 0.42 }),
+    );
+    sauce.position.y = 0.056;
+    this.pastaBowlGroup.add(sauce);
+
+    const noodleMat = new THREE.MeshStandardMaterial({ color: '#f4cf7a', roughness: 0.45 });
+    for (let n = 0; n < 4; n++) {
+      const swirl = new THREE.Mesh(
+        new THREE.TorusGeometry(0.028 + (n % 2) * 0.022, 0.0085, 6, 14),
+        noodleMat,
+      );
+      swirl.rotation.x = Math.PI / 2 + (n - 1.5) * 0.16;
+      swirl.position.set((n - 1.5) * 0.028, 0.072 + (n % 2) * 0.008, Math.sin(n * 1.9) * 0.032);
+      this.pastaBowlGroup.add(swirl);
+    }
+
+    const basilMat = new THREE.MeshStandardMaterial({ color: '#2e753b', roughness: 0.65 });
+    for (let b = 0; b < 3; b++) {
+      const leaf = new THREE.Mesh(new THREE.SphereGeometry(0.018, 7, 5), basilMat);
+      leaf.scale.set(1.5, 0.25, 0.85);
+      leaf.position.set(Math.cos(b * 2.1) * 0.038, 0.086, Math.sin(b * 2.1) * 0.038);
+      leaf.rotation.y = b * 1.4;
+      this.pastaBowlGroup.add(leaf);
+    }
+
+    this.pastaBowlGroup.visible = false;
+    this.scene.add(this.pastaBowlGroup);
+
+    // 4. Shared silver fork holding either a cake bite or a pasta swirl!
+    this.treatForkGroup = new THREE.Group();
+    const silverMat = new THREE.MeshStandardMaterial({ color: '#dce1e8', metalness: 0.92, roughness: 0.18 });
+    const handle = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.008, 0.19), silverMat);
+    this.treatForkGroup.add(handle);
+    for (const tx of [-0.009, 0, 0.009]) {
+      const tine = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.005, 0.045), silverMat);
+      tine.position.set(tx, 0.002, 0.112);
+      this.treatForkGroup.add(tine);
+    }
+
+    this.forkCakeBite = new THREE.Mesh(
+      new THREE.BoxGeometry(0.044, 0.034, 0.042),
+      new THREE.MeshStandardMaterial({ color: '#f3d2a8', roughness: 0.7 }),
+    );
+    const biteFrosting = new THREE.Mesh(
+      new THREE.BoxGeometry(0.046, 0.012, 0.044),
+      new THREE.MeshStandardMaterial({ color: '#ec8fb2', roughness: 0.55 }),
+    );
+    biteFrosting.position.y = 0.02;
+    this.forkCakeBite.add(biteFrosting);
+    this.forkCakeBite.position.set(0, 0.018, 0.115);
+    this.forkCakeBite.visible = false;
+    this.treatForkGroup.add(this.forkCakeBite);
+
+    this.forkPastaBite = new THREE.Group();
+    const pBall = new THREE.Mesh(new THREE.TorusGeometry(0.022, 0.008, 6, 12), noodleMat);
+    pBall.rotation.x = Math.PI / 2;
+    this.forkPastaBite.add(pBall);
+    const pDot = new THREE.Mesh(
+      new THREE.SphereGeometry(0.014, 8, 6),
+      new THREE.MeshStandardMaterial({ color: '#d45a3d', roughness: 0.45 }),
+    );
+    pDot.position.y = 0.008;
+    this.forkPastaBite.add(pDot);
+    this.forkPastaBite.position.set(0, 0.016, 0.115);
+    this.forkPastaBite.visible = false;
+    this.treatForkGroup.add(this.forkPastaBite);
+
+    this.treatForkGroup.visible = false;
+    this.scene.add(this.treatForkGroup);
+  }
+
+  private hideAllTreatProps() {
+    this.treatMugs.forEach((m) => (m.visible = false));
+    this.cakePlateGroup.visible = false;
+    this.pastaBowlGroup.visible = false;
+    this.treatForkGroup.visible = false;
+  }
+
+  public startCouchTreat(payload: {
+    treat: CouchTreat;
+    feedMode: boolean;
+    giverId: string;
+    giverName: string;
+    receiverId: string | null;
+    receiverName: string | null;
+    couchZone: CouchZone;
+  }) {
+    this.balloonActive = false;
+    this.bouquetGroup.visible = false;
+    this.celebrationActive = false;
+    this.celebrationPhase = 'idle';
+    this.tppMode = false;
+    this.tppDragging = false;
+    this.controls.enabled = true;
+    this.controls.maxPolarAngle = Math.PI * 0.49;
+
+    this.activeTreat = {
+      ...payload,
+      time: 0,
+      duration: payload.treat === 'coffee' ? 5.4 : payload.feedMode ? 7.6 : 4.9,
+      fedFired: false,
+      boyAteFired: false,
+      coffeeSipFired: false,
+    };
+
+    // Frame the couch warmly so both partners, food props, and the bite handoff are crystal clear!
+    if (payload.couchZone === 'balcony') {
+      this.camGoalFov = 48;
+      this.camGoalPos = new THREE.Vector3(8.55, 1.54, 1.38);
+      this.camGoalTarget = new THREE.Vector3(7.04, 0.98, 0.22);
+    } else {
+      this.camGoalFov = 48;
+      this.camGoalPos = new THREE.Vector3(1.0, 1.58, -0.05);
+      this.camGoalTarget = new THREE.Vector3(1.0, 1.0, -2.32);
+    }
+
+    this.hideAllTreatProps();
+    if (payload.treat === 'coffee') {
+      this.callbacks.onTreatPhase?.('coffee', {
+        treat: 'coffee',
+        giverName: payload.giverName,
+        receiverName: payload.receiverName,
+      });
+    } else if (payload.feedMode) {
+      this.callbacks.onTreatPhase?.('feeding', {
+        treat: payload.treat,
+        giverName: payload.giverName,
+        receiverName: payload.receiverName,
+      });
+    } else {
+      this.callbacks.onTreatPhase?.('soloEating', {
+        treat: payload.treat,
+        giverName: payload.giverName,
+        receiverName: null,
+      });
+    }
+  }
+
+  public stopCouchTreat() {
+    if (!this.activeTreat) return;
+    this.activeTreat = null;
+    this.hideAllTreatProps();
+    this.callbacks.onTreatPhase?.('done');
+  }
+
+  public focusCouch(zone: CouchZone) {
+    this.celebrationActive = false;
+    this.balloonActive = false;
+    this.bouquetGroup.visible = false;
+    this.tppMode = false;
+    this.tppDragging = false;
+    this.controls.enabled = true;
+    this.controls.maxPolarAngle = Math.PI * 0.49;
+    this.camGoalFov = 48;
+    if (zone === 'balcony') {
+      this.camGoalPos = new THREE.Vector3(8.55, 1.54, 1.38);
+      this.camGoalTarget = new THREE.Vector3(7.04, 0.98, 0.22);
+    } else {
+      this.camGoalPos = new THREE.Vector3(1.0, 1.58, -0.05);
+      this.camGoalTarget = new THREE.Vector3(1.0, 1.0, -2.32);
+    }
+  }
+
   private spawnHeartFirework(
     cx: number,
     cy: number,
@@ -1819,6 +2126,7 @@ export class RoomEngine {
   public startCelebration() {
     this.balloonActive = false;
     this.bouquetGroup.visible = false;
+    this.stopCouchTreat();
     this.celebrationActive = true;
     this.celebrationTime = 0;
     this.celebrationPhase = 'fireworks';
@@ -1849,6 +2157,7 @@ export class RoomEngine {
   public startBalloonRide() {
     this.celebrationActive = false;
     this.celebrationPhase = 'idle';
+    this.stopCouchTreat();
     this.callbacks.onCelebrationPhase?.('done');
 
     this.balloonActive = true;
@@ -1920,6 +2229,7 @@ export class RoomEngine {
 
   public setLobbyMode(active: boolean) {
     this.lobbyMode = active;
+    this.stopCouchTreat();
     if (!active) {
       this.celebrationActive = false;
       this.balloonActive = false;
@@ -1943,6 +2253,7 @@ export class RoomEngine {
     this.celebrationActive = false;
     this.balloonActive = false;
     this.bouquetGroup.visible = false;
+    this.stopCouchTreat();
     this.celebrationPhase = 'idle';
     this.controls.maxPolarAngle = Math.PI * 0.49;
     if (preset === 'tpp') {
@@ -2196,6 +2507,10 @@ export class RoomEngine {
       this.callbacks.onBedClick();
       return;
     }
+    if (data.sofaTarget) {
+      this.callbacks.onSofaClick?.(data.sofaTarget as CouchZone);
+      return;
+    }
     if (data.walkSurface) {
       this.walkMyAvatarTo(hit.point.x, hit.point.z);
     }
@@ -2415,7 +2730,8 @@ export class RoomEngine {
 
         if (forwardInput !== 0 || strafeInput !== 0) {
           if (this.celebrationActive) this.stopCelebration();
-          if (me.pose === 'sitting') me.pose = 'balcony';
+          if (this.activeTreat) this.stopCouchTreat();
+          if (me.pose === 'sitting') me.pose = me.x >= 5.0 ? 'balcony' : 'idle';
           this.localWalkTarget = null;
 
           // Lock movement basis yaw while keys are held so turning the character & camera never spins inputs
@@ -2595,20 +2911,76 @@ export class RoomEngine {
         rig.rightLeg.rotation.x = 0;
         rig.nameSprite.position.y = 1.42;
       } else if (p.pose === 'sitting') {
-        // Seated cozily side-by-side on the plush balcony couch watching the heart fireworks!
-        rig.root.position.x = THREE.MathUtils.damp(rig.root.position.x, 7.04, 7, dt);
-        rig.root.position.z = THREE.MathUtils.damp(rig.root.position.z, p.slot === 0 ? -0.11 : 0.55, 7, dt);
-        rig.root.position.y = THREE.MathUtils.damp(rig.root.position.y, -0.09, 7, dt);
+        // Seated cozily on EITHER the living room sofa (x < 5) OR the balcony couch (x >= 5)!
+        const isBalconyCouch = p.x >= 5.0;
+        const targetX = isBalconyCouch ? 7.04 : p.slot === 0 ? 0.66 : 1.34;
+        const targetZ = isBalconyCouch ? (p.slot === 0 ? -0.11 : 0.55) : -2.35;
+        const targetY = isBalconyCouch ? -0.09 : -0.01;
+        rig.root.position.x = THREE.MathUtils.damp(rig.root.position.x, targetX, 7, dt);
+        rig.root.position.z = THREE.MathUtils.damp(rig.root.position.z, targetZ, 7, dt);
+        rig.root.position.y = THREE.MathUtils.damp(rig.root.position.y, targetY, 7, dt);
         rig.bodyPivot.rotation.x = THREE.MathUtils.damp(rig.bodyPivot.rotation.x, -0.09, 7, dt);
         rig.bodyPivot.rotation.z = THREE.MathUtils.damp(rig.bodyPivot.rotation.z, p.slot === 0 ? 0.08 : -0.08, 7, dt);
         rig.leftLeg.rotation.x = THREE.MathUtils.damp(rig.leftLeg.rotation.x, -Math.PI * 0.46, 8, dt);
         rig.rightLeg.rotation.x = THREE.MathUtils.damp(rig.rightLeg.rotation.x, -Math.PI * 0.46, 8, dt);
-        rig.leftArm.rotation.x = THREE.MathUtils.damp(rig.leftArm.rotation.x, -0.58, 7, dt);
-        rig.rightArm.rotation.x = THREE.MathUtils.damp(rig.rightArm.rotation.x, -0.58, 7, dt);
-        rig.leftArm.rotation.z = p.slot === 0 ? -0.14 : 0.05;
-        rig.rightArm.rotation.z = p.slot === 1 ? 0.14 : -0.05;
-        rig.headGroup.rotation.z =
-          Math.sin(this.elapsed * 1.1 + p.slot) * 0.03 + (p.slot === 0 ? 0.12 : -0.12);
+
+        // Animate arms & head affectionately during Coffee / Cake / Pasta feeding!
+        const tr = this.activeTreat;
+        let lArmX = -0.58;
+        let rArmX = -0.58;
+        let lArmZ = p.slot === 0 ? -0.14 : 0.05;
+        let rArmZ = p.slot === 1 ? 0.14 : -0.05;
+        let headZ = Math.sin(this.elapsed * 1.1 + p.slot) * 0.03 + (p.slot === 0 ? 0.12 : -0.12);
+        let headX = 0;
+
+        if (tr) {
+          const isGiver = id === tr.giverId;
+          const isReceiver = id === tr.receiverId;
+          const t = tr.time;
+          if (tr.treat === 'coffee') {
+            const sip = t < 1.8 ? THREE.MathUtils.clamp((t - 0.5) / 1.1, 0, 1) : t < 3.1 ? 1 : THREE.MathUtils.clamp(1 - (t - 3.1) / 1.0, 0, 1);
+            rArmX = THREE.MathUtils.lerp(-0.62, -1.52, sip);
+            lArmX = -0.58;
+            headX = -sip * 0.12;
+          } else if (tr.feedMode && isGiver) {
+            // Boy holds plate/bowl in left hand and feeds 1 bite to girl with right hand, then eats himself!
+            lArmX = -1.05;
+            if (t >= 0.7 && t < 2.9) {
+              // Reach right arm toward girl
+              const reach = t < 1.8 ? THREE.MathUtils.clamp((t - 0.7) / 1.1, 0, 1) : THREE.MathUtils.clamp(1 - (t - 2.4) / 0.5, 0, 1);
+              rArmX = THREE.MathUtils.lerp(-0.95, -1.42, reach);
+              rArmZ = (p.slot === 0 ? -0.58 : 0.58) * reach;
+              headZ = p.slot === 0 ? -0.12 : 0.12;
+            } else if (t >= 3.8 && t < 6.0) {
+              // Bring fork up to his own mouth!
+              const selfLift = t < 4.7 ? THREE.MathUtils.clamp((t - 3.8) / 0.9, 0, 1) : THREE.MathUtils.clamp(1 - (t - 5.3) / 0.7, 0, 1);
+              rArmX = THREE.MathUtils.lerp(-0.95, -1.58, selfLift);
+              rArmZ = 0.08 * selfLift;
+              headX = -selfLift * 0.1;
+            } else {
+              rArmX = -0.95;
+            }
+          } else if (tr.feedMode && isReceiver) {
+            // Girl leans happily toward the boy's bite!
+            const lean = t >= 1.2 && t < 2.8 ? Math.sin(Math.min(1, (t - 1.2) / 1.6) * Math.PI) : 0;
+            headX = lean * 0.1;
+            headZ = (p.slot === 0 ? -0.16 : 0.16) * (0.4 + 0.6 * lean);
+            lArmX = -0.48 - lean * 0.18;
+            rArmX = -0.48 - lean * 0.18;
+          } else if (!tr.feedMode && isGiver) {
+            lArmX = -1.02;
+            const eatLift = t < 2.2 ? THREE.MathUtils.clamp((t - 0.6) / 1.1, 0, 1) : THREE.MathUtils.clamp(1 - (t - 2.6) / 0.9, 0, 1);
+            rArmX = THREE.MathUtils.lerp(-0.9, -1.56, eatLift);
+            headX = -eatLift * 0.1;
+          }
+        }
+
+        rig.leftArm.rotation.x = THREE.MathUtils.damp(rig.leftArm.rotation.x, lArmX, 8, dt);
+        rig.rightArm.rotation.x = THREE.MathUtils.damp(rig.rightArm.rotation.x, rArmX, 8, dt);
+        rig.leftArm.rotation.z = THREE.MathUtils.damp(rig.leftArm.rotation.z, lArmZ, 8, dt);
+        rig.rightArm.rotation.z = THREE.MathUtils.damp(rig.rightArm.rotation.z, rArmZ, 8, dt);
+        rig.headGroup.rotation.z = THREE.MathUtils.damp(rig.headGroup.rotation.z, headZ, 7, dt);
+        rig.headGroup.rotation.x = THREE.MathUtils.damp(rig.headGroup.rotation.x, headX, 7, dt);
         rig.nameSprite.position.y = 1.66;
       } else {
         rig.root.position.y = THREE.MathUtils.damp(rig.root.position.y, 0, 8, dt);
@@ -2863,6 +3235,152 @@ export class RoomEngine {
         dt,
       );
       this.balloonGroup.position.z = THREE.MathUtils.damp(this.balloonGroup.position.z, -14.5, 1.2, dt);
+    }
+
+    // 7c. Couch Treats (Coffee sipping / Cake & Pasta feeding 1 bite to girl then boy eats!)
+    if (this.activeTreat) {
+      const tr = this.activeTreat;
+      tr.time += dt;
+      const t = tr.time;
+
+      const helperMouth = (p: PartnerState) => {
+        const isBalcony = p.x >= 5.0;
+        const baseY = isBalcony ? -0.09 : -0.01;
+        const fx = Math.sin(p.rotY);
+        const fz = Math.cos(p.rotY);
+        return new THREE.Vector3(p.x + fx * 0.25, baseY + 1.19, p.z + fz * 0.25);
+      };
+      const helperLap = (p: PartnerState) => {
+        const isBalcony = p.x >= 5.0;
+        const baseY = isBalcony ? -0.09 : -0.01;
+        const fx = Math.sin(p.rotY);
+        const fz = Math.cos(p.rotY);
+        return new THREE.Vector3(p.x + fx * 0.42, baseY + 0.86, p.z + fz * 0.42);
+      };
+
+      const giver = this.partnersData.get(tr.giverId);
+      const receiver = tr.receiverId ? this.partnersData.get(tr.receiverId) : null;
+
+      if (tr.treat === 'coffee') {
+        const seated = Array.from(this.partnersData.values()).filter((p) => p.pose === 'sitting');
+        const sip = t < 1.8 ? THREE.MathUtils.clamp((t - 0.5) / 1.1, 0, 1) : t < 3.1 ? 1 : THREE.MathUtils.clamp(1 - (t - 3.1) / 1.0, 0, 1);
+        this.treatMugs.forEach((mug, i) => {
+          const p = seated[i];
+          if (!p) {
+            mug.visible = false;
+            return;
+          }
+          mug.visible = true;
+          const lap = helperLap(p);
+          const mouth = helperMouth(p);
+          mug.position.lerpVectors(lap, mouth, sip);
+          mug.rotation.y = p.rotY + Math.PI * 0.4;
+          mug.rotation.x = sip * 0.28;
+          // Gentle steam puffs
+          this.treatMugSteams[i].forEach((st) => {
+            const stT = (this.elapsed * 0.7 + st.offset) % 1;
+            st.mesh.position.y = 0.068 + stT * 0.16;
+            (st.mesh.material as THREE.MeshBasicMaterial).opacity = Math.sin(stT * Math.PI) * 0.34;
+          });
+        });
+        if (!tr.coffeeSipFired && t >= 2.2) {
+          tr.coffeeSipFired = true;
+          seated.forEach((p) => this.spawnHearts(p.x, 1.48, p.z, 3));
+        }
+      } else if (giver) {
+        const plateObj = tr.treat === 'cake' ? this.cakePlateGroup : this.pastaBowlGroup;
+        plateObj.visible = true;
+        this.treatForkGroup.visible = true;
+        const gLap = helperLap(giver);
+        const gMouth = helperMouth(giver);
+        plateObj.position.copy(gLap);
+        plateObj.rotation.y = giver.rotY + 0.35;
+
+        const plateTop = new THREE.Vector3(gLap.x, gLap.y + 0.095, gLap.z);
+        const forkPos = new THREE.Vector3().copy(plateTop);
+        let targetLook = plateTop;
+        let showBite = true;
+
+        if (tr.feedMode && receiver) {
+          const rMouth = helperMouth(receiver);
+          if (t < 0.75) {
+            forkPos.copy(plateTop);
+            targetLook = rMouth;
+          } else if (t < 2.25) {
+            const u = (t - 0.75) / 1.5;
+            const ease = u * u * (3 - 2 * u);
+            forkPos.lerpVectors(plateTop, rMouth, ease);
+            targetLook = rMouth;
+          } else if (t < 2.75) {
+            forkPos.copy(rMouth);
+            targetLook = rMouth;
+            if (t >= 2.42) showBite = false;
+            if (!tr.fedFired && t >= 2.42) {
+              tr.fedFired = true;
+              this.spawnHearts(receiver.x, 1.56, receiver.z, 6);
+            }
+          } else if (t < 3.85) {
+            const u = (t - 2.75) / 1.1;
+            const ease = u * u * (3 - 2 * u);
+            forkPos.lerpVectors(rMouth, plateTop, ease);
+            showBite = t >= 3.5;
+            targetLook = plateTop;
+          } else if (t < 4.95) {
+            const u = (t - 3.85) / 1.1;
+            const ease = u * u * (3 - 2 * u);
+            forkPos.lerpVectors(plateTop, gMouth, ease);
+            targetLook = gMouth;
+          } else if (t < 5.5) {
+            forkPos.copy(gMouth);
+            targetLook = gMouth;
+            if (t >= 5.15) showBite = false;
+            if (!tr.boyAteFired && t >= 5.15) {
+              tr.boyAteFired = true;
+              this.spawnHearts(giver.x, 1.56, giver.z, 5);
+              this.callbacks.onTreatPhase?.('boyEating', {
+                treat: tr.treat,
+                giverName: tr.giverName,
+                receiverName: tr.receiverName,
+              });
+            }
+          } else {
+            const u = THREE.MathUtils.clamp((t - 5.5) / 1.0, 0, 1);
+            forkPos.lerpVectors(gMouth, plateTop, u);
+            showBite = false;
+            targetLook = plateTop;
+          }
+        } else {
+          // Solo cozy eating!
+          if (t < 0.7) {
+            forkPos.copy(plateTop);
+          } else if (t < 2.0) {
+            const u = (t - 0.7) / 1.3;
+            forkPos.lerpVectors(plateTop, gMouth, u * u * (3 - 2 * u));
+            targetLook = gMouth;
+          } else if (t < 2.6) {
+            forkPos.copy(gMouth);
+            targetLook = gMouth;
+            if (t >= 2.25) showBite = false;
+            if (!tr.boyAteFired && t >= 2.25) {
+              tr.boyAteFired = true;
+              this.spawnHearts(giver.x, 1.56, giver.z, 4);
+            }
+          } else {
+            const u = THREE.MathUtils.clamp((t - 2.6) / 1.0, 0, 1);
+            forkPos.lerpVectors(gMouth, plateTop, u);
+            showBite = false;
+          }
+        }
+
+        this.treatForkGroup.position.copy(forkPos);
+        this.treatForkGroup.lookAt(targetLook.x, targetLook.y + 0.02, targetLook.z);
+        this.forkCakeBite.visible = showBite && tr.treat === 'cake';
+        this.forkPastaBite.visible = showBite && tr.treat === 'pasta';
+      }
+
+      if (t >= tr.duration) {
+        this.stopCouchTreat();
+      }
     }
 
     // 8. Christmas Celebration choreography & Heart-Shaped Fireworks!

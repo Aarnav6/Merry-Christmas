@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Armchair,
   BedDouble,
+  CakeSlice,
   Cat,
   ChevronDown,
   ChevronUp,
   CloudSnow,
+  Coffee,
   Copy,
   Check,
   Flower2,
@@ -20,6 +23,7 @@ import {
   Plus,
   TreePine,
   UserCog,
+  UtensilsCrossed,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -33,6 +37,8 @@ import type {
   AvatarAppearance,
   AvatarPose,
   CatId,
+  CouchTreat,
+  CouchZone,
   FrameId,
   Gender,
   NoticeEvent,
@@ -76,6 +82,12 @@ export default function App() {
     phase: 'riding' | 'received';
     giverName: string;
     receiverName: string;
+  } | null>(null);
+  const [treatBanner, setTreatBanner] = useState<{
+    phase: 'feeding' | 'boyEating' | 'coffee' | 'soloEating';
+    treat: CouchTreat;
+    giverName: string;
+    receiverName: string | null;
   } | null>(null);
   const [isMobileOrTouch, setIsMobileOrTouch] = useState(false);
 
@@ -132,6 +144,45 @@ export default function App() {
     }
   }, [sendWs]);
 
+  const handleToggleSit = useCallback(
+    (couch?: CouchZone) => {
+      const curRoom = roomRef.current;
+      const curId = myIdRef.current;
+      if (!curRoom || !curId) return;
+      const me = curRoom.partners.find((p) => p.id === curId);
+      if (!me) return;
+      const alreadySittingOnSame =
+        me.pose === 'sitting' && (!couch || (me.x >= 5.0 ? 'balcony' : 'living') === couch);
+      const nextActive = !alreadySittingOnSame;
+      sendWs({ type: 'partner:sit', active: nextActive, couch });
+      if (nextActive) {
+        const other = curRoom.partners.find((p) => p.id !== curId);
+        const zone: CouchZone =
+          couch ?? (other?.pose === 'sitting' && other.x >= 5.0 ? 'balcony' : 'living');
+        engineRef.current?.focusCouch(zone);
+        setActivePreset(zone === 'balcony' ? 'balcony' : 'living');
+        setCelebrationPhase(null);
+        setBalloonState(null);
+      } else {
+        engineRef.current?.stopCouchTreat();
+        setTreatBanner(null);
+        engineRef.current?.setCameraPreset('tpp');
+        setActivePreset('tpp');
+      }
+    },
+    [sendWs],
+  );
+
+  const handleCouchTreat = useCallback(
+    (treat: CouchTreat) => {
+      if (!roomRef.current) return;
+      setFramesOpen(false);
+      setCustomizeOpen(false);
+      sendWs({ type: 'couch:treat', treat });
+    },
+    [sendWs],
+  );
+
   const handlePetCat = useCallback(
     (catId?: CatId) => {
       const targetId: CatId = catId ?? (nextCatIdxRef.current++ % 2 === 0 ? 'mochi' : 'luna');
@@ -183,6 +234,9 @@ export default function App() {
       onBedClick: () => {
         handleToggleCuddle();
       },
+      onSofaClick: (couch) => {
+        handleToggleSit(couch);
+      },
       onCelebrationPhase: (phase) => {
         if (phase === 'done') {
           setCelebrationPhase(null);
@@ -207,6 +261,23 @@ export default function App() {
           cozySound.playLoveFinale();
         }
       },
+      onTreatPhase: (phase, info) => {
+        if (phase === 'done' || !info) {
+          setTreatBanner(null);
+          return;
+        }
+        setTreatBanner({
+          phase,
+          treat: info.treat,
+          giverName: info.giverName,
+          receiverName: info.receiverName,
+        });
+        if (phase === 'coffee') {
+          cozySound.playCoffeeSip();
+        } else {
+          cozySound.playCozyBite();
+        }
+      },
       onFireworkBurst: (pitchOffset) => {
         cozySound.playFireworkPop(pitchOffset);
       },
@@ -219,7 +290,7 @@ export default function App() {
       engine.dispose();
       engineRef.current = null;
     };
-  }, [handlePatPartner, handlePetCat, handleToggleCuddle, sendWs]);
+  }, [handlePatPartner, handlePetCat, handleToggleCuddle, handleToggleSit, sendWs]);
 
   // Keyboard shortcut H to toggle Cinema/Zen HUD dock
   useEffect(() => {
@@ -346,6 +417,17 @@ export default function App() {
           if (typeof msg.cuddleEvent === 'string' && msg.cuddleEvent) {
             pushNotice(`${msg.cuddleEvent} climbed into bed to cuddle.`, 'warm');
             if (partner.id !== myIdRef.current) cozySound.playCuddleChord();
+          }
+          if (msg.sitEvent && typeof msg.sitEvent === 'object') {
+            const ev = msg.sitEvent as { name?: string; couch?: CouchZone };
+            if (ev.name) {
+              pushNotice(
+                ev.couch === 'balcony'
+                  ? `${ev.name} sat on the balcony couch.`
+                  : `${ev.name} sat down on the couch.`,
+                'warm',
+              );
+            }
           }
           return;
         }
@@ -479,6 +561,34 @@ export default function App() {
           return;
         }
 
+        if (type === 'couch:treat') {
+          const updated = Array.isArray(msg.partners) ? (msg.partners as PartnerState[]) : null;
+          if (updated && updated.length > 0) {
+            setRoom((prev) => {
+              if (!prev) return prev;
+              const byId = new Map(prev.partners.map((p) => [p.id, p]));
+              for (const u of updated) byId.set(u.id, u);
+              return { ...prev, partners: Array.from(byId.values()) };
+            });
+            for (const u of updated) engineRef.current?.upsertPartner(u);
+          }
+          const treat = (msg.treat as CouchTreat) || 'coffee';
+          const couchZone: CouchZone = msg.couchZone === 'balcony' ? 'balcony' : 'living';
+          setCelebrationPhase(null);
+          setBalloonState(null);
+          setActivePreset(couchZone === 'balcony' ? 'balcony' : 'living');
+          engineRef.current?.startCouchTreat({
+            treat,
+            feedMode: Boolean(msg.feedMode),
+            giverId: String(msg.giverId || ''),
+            giverName: String(msg.giverName || 'Partner'),
+            receiverId: msg.receiverId ? String(msg.receiverId) : null,
+            receiverName: msg.receiverName ? String(msg.receiverName) : null,
+            couchZone,
+          });
+          return;
+        }
+
         if (type === 'room:left') {
           resetToLobby();
         }
@@ -504,6 +614,7 @@ export default function App() {
     setCustomizeOpen(false);
     setCelebrationPhase(null);
     setBalloonState(null);
+    setTreatBanner(null);
     setNotice(null);
     engineRef.current?.setLobbyMode(true);
     window.history.replaceState({}, '', window.location.pathname);
@@ -555,6 +666,7 @@ export default function App() {
     setActivePreset(preset);
     setCelebrationPhase(null);
     setBalloonState(null);
+    setTreatBanner(null);
     if (preset === 'balcony') {
       engineRef.current?.goToBalcony();
     } else {
@@ -567,6 +679,7 @@ export default function App() {
     setFramesOpen(false);
     setCustomizeOpen(false);
     setBalloonState(null);
+    setTreatBanner(null);
     sendWs({ type: 'room:celebrate' });
   };
 
@@ -574,6 +687,7 @@ export default function App() {
     if (!room) return;
     setFramesOpen(false);
     setCustomizeOpen(false);
+    setTreatBanner(null);
     if (balloonState) {
       sendWs({ type: 'room:balloon:exit' });
     } else {
@@ -605,6 +719,7 @@ export default function App() {
 
   const me = useMemo(() => room?.partners.find((p) => p.id === myId) ?? null, [room, myId]);
   const isCuddling = me?.pose === 'cuddling';
+  const isSitting = me?.pose === 'sitting';
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#0c1224] select-none">
@@ -726,6 +841,48 @@ export default function App() {
       {/* Collapsible Unified Bottom Control Dock */}
       {room && (
         <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-10 flex flex-col items-center max-w-[96vw]">
+          {/* Cozy Couch Treat Options (available right after sitting on the couch!) */}
+          {isSitting && !balloonState && (
+            <div className="mb-2 flex items-center gap-1.5 rounded-xl bg-[#16131c]/92 border border-[#b799dc]/35 px-2 py-1.5 shadow-xl">
+              <button
+                type="button"
+                onClick={() => handleCouchTreat('coffee')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  treatBanner?.treat === 'coffee'
+                    ? 'bg-[#dfa968] text-[#1a1310]'
+                    : 'text-[#f4e7d4] hover:bg-[#dfa968]/20'
+                }`}
+              >
+                <Coffee className="w-3.5 h-3.5" />
+                Drink Coffee
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCouchTreat('cake')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  treatBanner?.treat === 'cake'
+                    ? 'bg-[#ec8fb2] text-[#1d111a]'
+                    : 'text-[#fde6f0] hover:bg-[#ec8fb2]/20'
+                }`}
+              >
+                <CakeSlice className="w-3.5 h-3.5" />
+                Eat Cake
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCouchTreat('pasta')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  treatBanner?.treat === 'pasta'
+                    ? 'bg-[#b799dc] text-[#17121e]'
+                    : 'text-[#efe5fa] hover:bg-[#b799dc]/22'
+                }`}
+              >
+                <UtensilsCrossed className="w-3.5 h-3.5" />
+                Eat Pasta
+              </button>
+            </div>
+          )}
+
           <button
             type="button"
             onClick={() => setDockOpen((prev) => !prev)}
@@ -789,6 +946,18 @@ export default function App() {
                 <div className="w-px h-6 bg-[#f4efe6]/12 mx-1 shrink-0" aria-hidden="true" />
 
                 {/* Cozy Partner & Pet Actions */}
+                <button
+                  type="button"
+                  onClick={() => handleToggleSit()}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    isSitting
+                      ? 'bg-[#b799dc] text-[#17121e]'
+                      : 'bg-[#b799dc]/18 text-[#efe5fa] hover:bg-[#b799dc]/30'
+                  }`}
+                >
+                  <Armchair className="w-3.5 h-3.5" />
+                  {isSitting ? 'Stand Up' : 'Couch'}
+                </button>
                 <button
                   type="button"
                   onClick={handleToggleCuddle}
@@ -944,8 +1113,29 @@ export default function App() {
         </div>
       )}
 
+      {/* Couch Treat Moment Caption (Boy feeding 1 bite to girl -> eating himself / Coffee) */}
+      {room && treatBanner && !celebrationPhase && !balloonState && (
+        <div className="fixed inset-x-0 top-24 sm:top-28 z-20 flex flex-col items-center pointer-events-none px-4 text-center animate-[fadeIn_0.5s_ease-out]">
+          <div className="flex items-center gap-2 mb-1">
+            <Heart className="w-4 h-4 fill-[#b799dc] text-[#b799dc]" />
+            <Heart className="w-4 h-4 fill-[#ec8fb2] text-[#ec8fb2]" />
+          </div>
+          <h2 className="font-display text-2xl sm:text-3xl font-semibold text-[#ffeef7] [text-shadow:0_2px_16px_rgba(236,143,178,0.8),0_1px_4px_rgba(0,0,0,0.9)]">
+            {treatBanner.phase === 'coffee'
+              ? room.partners.filter((p) => p.pose === 'sitting').length > 1
+                ? 'Sipping warm coffee together'
+                : `${treatBanner.giverName} is sipping warm coffee`
+              : treatBanner.phase === 'feeding'
+                ? `${treatBanner.giverName} feeds 1 bite of ${treatBanner.treat} to ${treatBanner.receiverName}`
+                : treatBanner.phase === 'boyEating'
+                  ? `Now ${treatBanner.giverName} takes a bite of ${treatBanner.treat}`
+                  : `${treatBanner.giverName} is enjoying ${treatBanner.treat}`}
+          </h2>
+        </div>
+      )}
+
       {/* Mobile / Touch Virtual Joystick (hidden on laptop/desktop fine-pointer screens) */}
-      {room && isMobileOrTouch && !framesOpen && !customizeOpen && !celebrationPhase && !balloonState && !isCuddling && (
+      {room && isMobileOrTouch && !framesOpen && !customizeOpen && !celebrationPhase && !balloonState && !isCuddling && !isSitting && (
         <MobileJoystick onChange={handleJoystickChange} />
       )}
 
