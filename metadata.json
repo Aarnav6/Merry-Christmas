@@ -1,0 +1,6 @@
+{
+  "name": "Noel Haven",
+  "description": "A cozy shared 3D Christmas room and moonlit balcony for two partners with customizable avatars, cats to pet, uploaded wall photo frames, and ephemeral room privacy.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
