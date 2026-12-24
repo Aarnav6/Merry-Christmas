@@ -45,6 +45,7 @@ export interface EngineCallbacks {
   onPartnerClick: (partnerId: string) => void;
   onBedClick: () => void;
   onCelebrationPhase?: (phase: 'fireworks' | 'happyChristmas' | 'iLoveYou' | 'done') => void;
+  onBalloonPhase?: (phase: 'riding' | 'received' | 'done', info?: { giverName: string; receiverName: string }) => void;
   onFireworkBurst?: (pitchOffset: number) => void;
   onContextLost?: () => void;
   onContextRestored?: () => void;
@@ -209,6 +210,19 @@ export class RoomEngine {
   private celebrationTime = 0;
   private celebrationPhase: 'idle' | 'fireworks' | 'happyChristmas' | 'iLoveYou' = 'idle';
 
+  // Hot Air Balloon & Flower Bouquet Ride
+  private balloonGroup!: THREE.Group;
+  private balloonFlameMesh!: THREE.Mesh;
+  private balloonLight!: THREE.PointLight;
+  private bouquetGroup!: THREE.Group;
+  private balloonActive = false;
+  private balloonTime = 0;
+  private balloonGiverId: string | null = null;
+  private balloonReceiverId: string | null = null;
+  private balloonReceivedFired = false;
+  private balloonFollowupA = false;
+  private balloonFollowupB = false;
+
   // Avatar & interaction timers
   private localWalkTarget: { x: number; z: number } | null = null;
   private keysDown = new Set<string>();
@@ -318,6 +332,7 @@ export class RoomEngine {
     this.buildChristmasCorner();
     this.buildWallFrames();
     this.buildBalconyAndMoon(maxAniso);
+    this.buildHotAirBalloon();
     this.buildCats();
     this.buildHeartPool();
     this.buildFireworkPool();
@@ -1586,7 +1601,177 @@ export class RoomEngine {
     ];
   }
 
-  private spawnHeartFirework(cx: number, cy: number, cz: number, colorHex: string, scale: number) {
+  private buildHotAirBalloon() {
+    this.balloonGroup = new THREE.Group();
+    this.balloonGroup.position.set(16.5, 9.2, -14.5);
+    this.scene.add(this.balloonGroup);
+
+    // Woven wicker basket (floor top y = 0.08, rim top y = 1.0)
+    const wickerMat = new THREE.MeshStandardMaterial({ color: '#7a5438', roughness: 0.88 });
+    const rimMat = new THREE.MeshStandardMaterial({ color: '#4d3221', roughness: 0.65 });
+
+    const basketFloor = new THREE.Mesh(new THREE.BoxGeometry(2.24, 0.12, 1.48), rimMat);
+    basketFloor.position.y = 0.02;
+    this.balloonGroup.add(basketFloor);
+
+    const wallThick = 0.08;
+    const wallH = 0.92;
+    for (const wz of [-0.7, 0.7]) {
+      const w = new THREE.Mesh(new THREE.BoxGeometry(2.24, wallH, wallThick), wickerMat);
+      w.position.set(0, 0.08 + wallH / 2, wz);
+      this.balloonGroup.add(w);
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(2.32, 0.07, 0.13), rimMat);
+      rail.position.set(0, 0.08 + wallH, wz);
+      this.balloonGroup.add(rail);
+    }
+    for (const wx of [-1.08, 1.08]) {
+      const w = new THREE.Mesh(new THREE.BoxGeometry(wallThick, wallH, 1.48), wickerMat);
+      w.position.set(wx, 0.08 + wallH / 2, 0);
+      this.balloonGroup.add(w);
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.07, 1.54), rimMat);
+      rail.position.set(wx, 0.08 + wallH, 0);
+      this.balloonGroup.add(rail);
+    }
+
+    // Tiny warm fairy lights along the basket front rail
+    const bulbGeo = new THREE.SphereGeometry(0.032, 6, 6);
+    const bulbMat = new THREE.MeshStandardMaterial({
+      color: '#ffefcf',
+      emissive: '#ffd27a',
+      emissiveIntensity: 3.0,
+      toneMapped: false,
+    });
+    for (let i = 0; i < 7; i++) {
+      const bx = THREE.MathUtils.lerp(-0.92, 0.92, i / 6);
+      const b = new THREE.Mesh(bulbGeo, bulbMat);
+      b.position.set(bx, 1.04, 0.76);
+      this.balloonGroup.add(b);
+    }
+
+    // 4 taut suspension ropes connecting basket to burner frame
+    const ropeMat = new THREE.MeshStandardMaterial({ color: '#c8b498', roughness: 0.85 });
+    const corners: [number, number][] = [
+      [-1.02, -0.64],
+      [1.02, -0.64],
+      [-1.02, 0.64],
+      [1.02, 0.64],
+    ];
+    for (const [cx, cz] of corners) {
+      const curve = new THREE.LineCurve3(
+        new THREE.Vector3(cx, 1.0, cz),
+        new THREE.Vector3(cx * 0.56, 2.85, cz * 0.56),
+      );
+      this.balloonGroup.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 1, 0.022, 6, false), ropeMat));
+    }
+
+    // Brass burner ring & flickering amber burner flame illuminating the couple!
+    const brassMat = new THREE.MeshStandardMaterial({ color: '#cfa462', metalness: 0.82, roughness: 0.28 });
+    const burnerRing = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.035, 8, 22), brassMat);
+    burnerRing.rotation.x = Math.PI / 2;
+    burnerRing.position.y = 2.68;
+    this.balloonGroup.add(burnerRing);
+
+    this.balloonFlameMesh = new THREE.Mesh(
+      new THREE.ConeGeometry(0.22, 0.56, 10),
+      new THREE.MeshBasicMaterial({ color: '#ffbe55', transparent: true, opacity: 0.9 }),
+    );
+    this.balloonFlameMesh.position.y = 2.98;
+    this.balloonGroup.add(this.balloonFlameMesh);
+
+    this.balloonLight = new THREE.PointLight('#ffbb6e', 5.2, 9.5, 1.4);
+    this.balloonLight.position.set(0, 2.45, 0.35);
+    this.balloonGroup.add(this.balloonLight);
+
+    // Striped Lavender / Pink / Cream / Gold Hot Air Balloon Envelope
+    const stripeCanvas = document.createElement('canvas');
+    stripeCanvas.width = 512;
+    stripeCanvas.height = 256;
+    const sctx = stripeCanvas.getContext('2d')!;
+    const stripes = ['#b799dc', '#f6efe6', '#ec8fb2', '#f6efe6', '#d9b168', '#f6efe6', '#b799dc', '#ec8fb2'];
+    const sw = stripeCanvas.width / stripes.length;
+    stripes.forEach((col, i) => {
+      sctx.fillStyle = col;
+      sctx.fillRect(i * sw, 0, sw + 1, stripeCanvas.height);
+    });
+    // Subtle gold accent bands
+    sctx.fillStyle = '#e5c176';
+    sctx.fillRect(0, 122, stripeCanvas.width, 10);
+    sctx.fillRect(0, 214, stripeCanvas.width, 10);
+    const stripeTex = new THREE.CanvasTexture(stripeCanvas);
+    stripeTex.colorSpace = THREE.SRGBColorSpace;
+
+    const profile: THREE.Vector2[] = [
+      new THREE.Vector2(0.55, 2.88),
+      new THREE.Vector2(0.95, 3.35),
+      new THREE.Vector2(1.75, 4.15),
+      new THREE.Vector2(2.42, 5.15),
+      new THREE.Vector2(2.58, 6.05),
+      new THREE.Vector2(2.26, 6.95),
+      new THREE.Vector2(1.52, 7.68),
+      new THREE.Vector2(0.65, 8.12),
+      new THREE.Vector2(0.0, 8.24),
+    ];
+    const envelopeGeo = new THREE.LatheGeometry(profile, 32);
+    const envelopeMat = new THREE.MeshStandardMaterial({
+      map: stripeTex,
+      roughness: 0.72,
+      emissive: '#ffd59a',
+      emissiveMap: stripeTex,
+      emissiveIntensity: 0.24,
+    });
+    const envelope = new THREE.Mesh(envelopeGeo, envelopeMat);
+    this.balloonGroup.add(envelope);
+
+    // Handheld Bouquet of Roses & Tulips wrapped in cream paper with a pink/lavender bow
+    this.bouquetGroup = new THREE.Group();
+    const wrapMat = new THREE.MeshStandardMaterial({ color: '#f2e6d5', roughness: 0.85 });
+    const wrap = new THREE.Mesh(new THREE.ConeGeometry(0.16, 0.34, 12, 1, true), wrapMat);
+    wrap.rotation.x = Math.PI;
+    wrap.position.y = -0.02;
+    this.bouquetGroup.add(wrap);
+
+    const ribbon = new THREE.Mesh(
+      new THREE.TorusGeometry(0.068, 0.018, 6, 14),
+      new THREE.MeshStandardMaterial({ color: '#ec8fb2', roughness: 0.5 }),
+    );
+    ribbon.rotation.x = Math.PI / 2;
+    ribbon.position.y = -0.06;
+    this.bouquetGroup.add(ribbon);
+
+    const stemMat = new THREE.MeshStandardMaterial({ color: '#2e6340', roughness: 0.82 });
+    const leaf = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.14, 7), stemMat);
+    leaf.position.y = 0.14;
+    leaf.rotation.x = Math.PI;
+    this.bouquetGroup.add(leaf);
+
+    const blooms: { x: number; y: number; z: number; col: string }[] = [
+      { x: 0, y: 0.22, z: 0, col: '#c92e46' },
+      { x: -0.08, y: 0.2, z: 0.05, col: '#ec8fb2' },
+      { x: 0.08, y: 0.2, z: 0.05, col: '#b799dc' },
+      { x: -0.06, y: 0.19, z: -0.06, col: '#d4334b' },
+      { x: 0.07, y: 0.2, z: -0.05, col: '#f29bc0' },
+      { x: 0.0, y: 0.25, z: -0.02, col: '#b799dc' },
+    ];
+    for (const b of blooms) {
+      const m = new THREE.Mesh(
+        new THREE.SphereGeometry(0.052, 10, 10),
+        new THREE.MeshStandardMaterial({ color: b.col, roughness: 0.55 }),
+      );
+      m.position.set(b.x, b.y, b.z);
+      this.bouquetGroup.add(m);
+    }
+    this.bouquetGroup.visible = false;
+    this.balloonGroup.add(this.bouquetGroup);
+  }
+
+  private spawnHeartFirework(
+    cx: number,
+    cy: number,
+    cz: number,
+    colorHex: string,
+    scale: number,
+    plane: 'yz' | 'xy' = 'yz',
+  ) {
     const count = 34;
     let spawned = 0;
     const baseColor = new THREE.Color(colorHex);
@@ -1595,7 +1780,6 @@ export class RoomEngine {
     for (const fw of this.fireworks) {
       if (fw.active) continue;
       const u = (spawned / count) * Math.PI * 2;
-      // Classic parametric heart oriented in YZ plane facing -X toward the balcony couple
       const hx = 16 * Math.pow(Math.sin(u), 3);
       const hy = 13 * Math.cos(u) - 5 * Math.cos(2 * u) - 2 * Math.cos(3 * u) - Math.cos(4 * u);
       const spreadJitter = 0.92 + Math.random() * 0.16;
@@ -1603,9 +1787,17 @@ export class RoomEngine {
       fw.active = true;
       fw.age = 0;
       fw.maxAge = 2.05 + Math.random() * 0.65;
-      fw.vx = (Math.random() - 0.5) * 0.45;
-      fw.vy = hy * scale * spreadJitter * 0.95;
-      fw.vz = -hx * scale * spreadJitter * 0.95;
+      if (plane === 'xy') {
+        // Faces +Z toward the hot air balloon camera!
+        fw.vx = hx * scale * spreadJitter * 0.95;
+        fw.vy = hy * scale * spreadJitter * 0.95;
+        fw.vz = (Math.random() - 0.5) * 0.45;
+      } else {
+        // Faces -X toward the balcony couch!
+        fw.vx = (Math.random() - 0.5) * 0.45;
+        fw.vy = hy * scale * spreadJitter * 0.95;
+        fw.vz = -hx * scale * spreadJitter * 0.95;
+      }
       fw.baseScale = 0.48 + Math.random() * 0.24;
 
       fw.sprite.position.set(cx, cy, cz);
@@ -1620,11 +1812,13 @@ export class RoomEngine {
     }
 
     this.fireworkLight.color.set(colorHex);
-    this.fireworkLight.position.set(cx - 2.5, cy, cz);
+    this.fireworkLight.position.set(cx, cy, cz + (plane === 'xy' ? 1.5 : 0));
     this.fireworkLight.intensity = 9.5;
   }
 
   public startCelebration() {
+    this.balloonActive = false;
+    this.bouquetGroup.visible = false;
     this.celebrationActive = true;
     this.celebrationTime = 0;
     this.celebrationPhase = 'fireworks';
@@ -1652,10 +1846,84 @@ export class RoomEngine {
     this.setCameraPreset('tpp');
   }
 
+  public startBalloonRide() {
+    this.celebrationActive = false;
+    this.celebrationPhase = 'idle';
+    this.callbacks.onCelebrationPhase?.('done');
+
+    this.balloonActive = true;
+    this.balloonTime = 0;
+    this.balloonReceivedFired = false;
+    this.balloonFollowupA = false;
+    this.balloonFollowupB = false;
+    this.localWalkTarget = null;
+    this.tppMode = false;
+    this.tppDragging = false;
+    this.controls.enabled = true;
+    this.controls.maxPolarAngle = Math.PI * 0.72;
+    this.camGoalFov = 54;
+
+    // Pick giver (boy preferred, else slot 0) and receiver (girl preferred, else slot 1)
+    const list = Array.from(this.partnersData.values()).sort((a, b) => a.slot - b.slot);
+    const boy = list.find((p) => p.gender === 'boy');
+    const girl = list.find((p) => p.gender === 'girl');
+    if (boy && girl) {
+      this.balloonGiverId = boy.id;
+      this.balloonReceiverId = girl.id;
+    } else {
+      this.balloonGiverId = list[0]?.id ?? null;
+      this.balloonReceiverId = list[1]?.id ?? null;
+    }
+
+    const bx = 14.2;
+    const by = 5.4;
+    const bz = -1.6;
+    this.balloonGroup.position.set(bx, by, bz);
+    this.bouquetGroup.visible = true;
+    this.bouquetGroup.position.set(-0.28, 0.96, 0.14);
+
+    // Frame both partners in the wicker basket + right-side sky for the firework bursting beside her!
+    this.camGoalPos = new THREE.Vector3(bx - 0.15, by + 1.5, bz + 5.15);
+    this.camGoalTarget = new THREE.Vector3(bx + 0.55, by + 1.4, bz - 0.1);
+
+    const giver = this.balloonGiverId ? this.partnersData.get(this.balloonGiverId) : null;
+    const receiver = this.balloonReceiverId ? this.partnersData.get(this.balloonReceiverId) : null;
+    this.callbacks.onBalloonPhase?.('riding', {
+      giverName: giver?.name || 'Partner',
+      receiverName: receiver?.name || 'Partner',
+    });
+  }
+
+  public stopBalloonRide() {
+    if (!this.balloonActive) return;
+    this.balloonActive = false;
+    this.bouquetGroup.visible = false;
+    this.controls.maxPolarAngle = Math.PI * 0.49;
+    this.callbacks.onBalloonPhase?.('done');
+    this.setCameraPreset('tpp');
+  }
+
+  public zoomCamera(delta: number) {
+    if (this.tppMode && !this.lobbyMode && !this.celebrationActive && !this.balloonActive) {
+      this.tppDist = THREE.MathUtils.clamp(this.tppDist + delta, 1.9, 3.85);
+      return;
+    }
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const len = offset.length();
+    if (len < 0.01) return;
+    const nextLen = THREE.MathUtils.clamp(len + delta * 1.4, this.controls.minDistance, this.controls.maxDistance);
+    offset.setLength(nextLen);
+    this.camera.position.copy(this.controls.target).add(offset);
+    this.camGoalPos = null;
+    this.controls.update();
+  }
+
   public setLobbyMode(active: boolean) {
     this.lobbyMode = active;
     if (!active) {
       this.celebrationActive = false;
+      this.balloonActive = false;
+      this.bouquetGroup.visible = false;
       this.celebrationPhase = 'idle';
       this.controls.maxPolarAngle = Math.PI * 0.49;
       this.tppMode = true;
@@ -1663,6 +1931,8 @@ export class RoomEngine {
       this.setCameraPreset('tpp');
     } else {
       this.celebrationActive = false;
+      this.balloonActive = false;
+      this.bouquetGroup.visible = false;
       this.tppMode = false;
       this.controls.enabled = true;
       this.camGoalFov = 48;
@@ -1671,6 +1941,8 @@ export class RoomEngine {
 
   public setCameraPreset(preset: CameraPreset) {
     this.celebrationActive = false;
+    this.balloonActive = false;
+    this.bouquetGroup.visible = false;
     this.celebrationPhase = 'idle';
     this.controls.maxPolarAngle = Math.PI * 0.49;
     if (preset === 'tpp') {
@@ -2255,10 +2527,50 @@ export class RoomEngine {
       rig.root.position.z = THREE.MathUtils.damp(rig.root.position.z, p.z, 9, dt);
       rig.root.rotation.y = p.rotY;
 
-      const isHappy = p.pose === 'cuddling' || p.pose === 'sitting' || patT > 0 || recvPatT > 0 || petT > 0;
+      const isHappy =
+        p.pose === 'cuddling' || p.pose === 'sitting' || p.pose === 'balloon' || patT > 0 || recvPatT > 0 || petT > 0;
       rig.faceMat.map = isHappy ? rig.faceTexHappy : rig.faceTexNormal;
 
-      if (p.pose === 'cuddling') {
+      if (p.pose === 'balloon' && this.balloonActive) {
+        // Stand inside the floating hot air balloon basket facing each other!
+        const isGiver = id === this.balloonGiverId || (!this.balloonReceiverId && p.slot === 0);
+        const localX = !this.balloonReceiverId ? 0 : isGiver ? -0.56 : 0.56;
+        const bx = this.balloonGroup.position.x + localX;
+        const by = this.balloonGroup.position.y + 0.08;
+        const bz = this.balloonGroup.position.z + 0.06;
+
+        rig.root.position.set(bx, by, bz);
+        rig.root.rotation.y = !this.balloonReceiverId ? 0 : isGiver ? Math.PI * 0.5 : -Math.PI * 0.5;
+        rig.bodyPivot.rotation.x = THREE.MathUtils.damp(rig.bodyPivot.rotation.x, 0, 8, dt);
+        rig.bodyPivot.rotation.z = THREE.MathUtils.damp(rig.bodyPivot.rotation.z, 0, 8, dt);
+        rig.leftLeg.rotation.x = 0;
+        rig.rightLeg.rotation.x = 0;
+        rig.nameSprite.position.y = 1.88;
+
+        // Choreographed flower handoff animation!
+        const t = this.balloonTime;
+        const offerProg = THREE.MathUtils.clamp((t - 2.0) / 1.8, 0, 1);
+        const received = t >= 4.2;
+
+        if (isGiver) {
+          const armRaise = received
+            ? THREE.MathUtils.damp(rig.rightArm.rotation.x, -0.35, 5, dt)
+            : THREE.MathUtils.lerp(-0.45, -1.28, offerProg);
+          rig.rightArm.rotation.x = armRaise;
+          rig.leftArm.rotation.x = armRaise * 0.88;
+          rig.headGroup.rotation.z = Math.sin(this.elapsed * 1.3) * 0.03;
+        } else {
+          // Receiver (Girl) reaches happily for the flowers and cradles them joyfully after t=4.2s!
+          const armRaise = received
+            ? -0.95 + Math.sin(this.elapsed * 3.0) * 0.06
+            : THREE.MathUtils.lerp(-0.2, -1.18, offerProg);
+          rig.rightArm.rotation.x = armRaise;
+          rig.leftArm.rotation.x = armRaise;
+          rig.headGroup.rotation.z = received
+            ? Math.sin(this.elapsed * 2.2) * 0.08
+            : Math.sin(this.elapsed * 1.2) * 0.03;
+        }
+      } else if (p.pose === 'cuddling') {
         cuddlingPartners++;
         // Surgical non-clipping cuddle pose: heads rest cleanly ON TOP of pillows (z=-2.75, y=0.88)
         // while feet sit inside the bed frame and plaid quilt covers chests!
@@ -2452,6 +2764,105 @@ export class RoomEngine {
       h.sprite.position.z += h.vz * dt;
       const p = h.age / h.maxAge;
       h.sprite.material.opacity = 1 - p * p;
+    }
+
+    // 7b. Hot Air Balloon floating motion, burner flicker, flower handoff & firework right beside her!
+    const bFlicker = 0.85 + 0.25 * Math.sin(this.elapsed * 12.5);
+    this.balloonFlameMesh.scale.set(0.92 + 0.1 * Math.cos(this.elapsed * 9), bFlicker, 0.92 + 0.1 * Math.sin(this.elapsed * 9));
+    this.balloonLight.intensity = 4.6 * (0.9 + 0.14 * bFlicker);
+
+    if (this.balloonActive) {
+      this.balloonTime += dt;
+      const rise = THREE.MathUtils.clamp(this.balloonTime / 3.5, 0, 1);
+      const targetY = THREE.MathUtils.lerp(5.4, 7.25, 1 - Math.pow(1 - rise, 2));
+      this.balloonGroup.position.x = 14.2 + Math.sin(this.elapsed * 0.55) * 0.14;
+      this.balloonGroup.position.y = targetY + Math.sin(this.elapsed * 0.95) * 0.2;
+      this.balloonGroup.position.z = -1.6 + Math.cos(this.elapsed * 0.45) * 0.1;
+
+      // Gently carry bouquet from giver (boy) to receiver (girl)
+      if (!this.balloonReceiverId) {
+        this.bouquetGroup.position.set(0, 1.0 + Math.sin(this.elapsed * 2) * 0.03, 0.25);
+      } else if (this.balloonTime < 2.0) {
+        this.bouquetGroup.position.set(-0.28, 0.96, 0.14);
+      } else if (this.balloonTime < 4.2) {
+        const u = (this.balloonTime - 2.0) / 2.2;
+        const ease = u * u * (3 - 2 * u);
+        this.bouquetGroup.position.set(
+          THREE.MathUtils.lerp(-0.28, 0.18, ease),
+          THREE.MathUtils.lerp(0.96, 1.06, ease),
+          0.18,
+        );
+      } else {
+        const u = THREE.MathUtils.clamp((this.balloonTime - 4.2) / 1.1, 0, 1);
+        this.bouquetGroup.position.set(
+          THREE.MathUtils.lerp(0.18, 0.34, u),
+          THREE.MathUtils.lerp(1.06, 0.98, u) + Math.sin(this.elapsed * 2.4) * 0.02,
+          0.22,
+        );
+      }
+
+      // Smoothly lift camera along with rising balloon while keeping manual zoom/orbit natural
+      if (this.camGoalPos && this.camGoalTarget) {
+        this.camGoalPos.y = this.balloonGroup.position.y + 1.5;
+        this.camGoalTarget.y = this.balloonGroup.position.y + 1.4;
+      }
+      this.controls.target.y = THREE.MathUtils.damp(
+        this.controls.target.y,
+        this.balloonGroup.position.y + 1.4,
+        3.5,
+        dt,
+      );
+
+      // THE MOMENT the girl receives the flowers -> a heart firework explodes right BESIDE her!
+      if (!this.balloonReceivedFired && this.balloonTime >= 4.2) {
+        this.balloonReceivedFired = true;
+        const bx = this.balloonGroup.position.x;
+        const by = this.balloonGroup.position.y;
+        const bz = this.balloonGroup.position.z;
+        this.spawnHeartFirework(bx + 2.45, by + 1.75, bz - 0.55, '#ff8cb8', 0.14, 'xy');
+        this.spawnHearts(bx + 0.56, by + 1.68, bz + 0.06, 8);
+        this.callbacks.onFireworkBurst?.(0.18);
+        const giver = this.balloonGiverId ? this.partnersData.get(this.balloonGiverId) : null;
+        const receiver = this.balloonReceiverId ? this.partnersData.get(this.balloonReceiverId) : null;
+        this.callbacks.onBalloonPhase?.('received', {
+          giverName: giver?.name || 'Partner',
+          receiverName: receiver?.name || 'Partner',
+        });
+      }
+      if (!this.balloonFollowupA && this.balloonTime >= 5.1) {
+        this.balloonFollowupA = true;
+        this.spawnHeartFirework(
+          this.balloonGroup.position.x + 2.95,
+          this.balloonGroup.position.y + 2.35,
+          this.balloonGroup.position.z - 1.1,
+          '#c9a6ff',
+          0.11,
+          'xy',
+        );
+        this.callbacks.onFireworkBurst?.(0.08);
+      }
+      if (!this.balloonFollowupB && this.balloonTime >= 6.4) {
+        this.balloonFollowupB = true;
+        this.spawnHeartFirework(
+          this.balloonGroup.position.x + 2.15,
+          this.balloonGroup.position.y + 2.45,
+          this.balloonGroup.position.z - 0.75,
+          '#ffd978',
+          0.12,
+          'xy',
+        );
+        this.callbacks.onFireworkBurst?.(0.24);
+      }
+    } else {
+      // Gently bob idle parked hot air balloon out in the moonlit winter sky
+      this.balloonGroup.position.x = THREE.MathUtils.damp(this.balloonGroup.position.x, 16.5, 1.2, dt);
+      this.balloonGroup.position.y = THREE.MathUtils.damp(
+        this.balloonGroup.position.y,
+        9.2 + Math.sin(this.elapsed * 0.6) * 0.45,
+        1.2,
+        dt,
+      );
+      this.balloonGroup.position.z = THREE.MathUtils.damp(this.balloonGroup.position.z, -14.5, 1.2, dt);
     }
 
     // 8. Christmas Celebration choreography & Heart-Shaped Fireworks!

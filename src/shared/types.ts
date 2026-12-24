@@ -10,6 +10,7 @@ export type AvatarPose =
   | 'cuddling'
   | 'balcony'
   | 'sitting'
+  | 'balloon'
   | 'petting'
   | 'patting';
 

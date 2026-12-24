@@ -7,6 +7,7 @@ import {
   CloudSnow,
   Copy,
   Check,
+  Flower2,
   Gift,
   Hand,
   Heart,
@@ -14,7 +15,9 @@ import {
   Lightbulb,
   LightbulbOff,
   LogOut,
+  Minus,
   Moon,
+  Plus,
   TreePine,
   UserCog,
   Volume2,
@@ -69,6 +72,11 @@ export default function App() {
   const [contextLost, setContextLost] = useState(false);
   const [activePreset, setActivePreset] = useState<CameraPreset>('tpp');
   const [celebrationPhase, setCelebrationPhase] = useState<'fireworks' | 'happyChristmas' | 'iLoveYou' | null>(null);
+  const [balloonState, setBalloonState] = useState<{
+    phase: 'riding' | 'received';
+    giverName: string;
+    receiverName: string;
+  } | null>(null);
   const [isMobileOrTouch, setIsMobileOrTouch] = useState(false);
 
   roomRef.current = room;
@@ -182,6 +190,20 @@ export default function App() {
         }
         setCelebrationPhase(phase);
         if (phase === 'iLoveYou') {
+          cozySound.playLoveFinale();
+        }
+      },
+      onBalloonPhase: (phase, info) => {
+        if (phase === 'done') {
+          setBalloonState(null);
+          return;
+        }
+        setBalloonState({
+          phase,
+          giverName: info?.giverName || 'Partner',
+          receiverName: info?.receiverName || 'Partner',
+        });
+        if (phase === 'received') {
           cozySound.playLoveFinale();
         }
       },
@@ -416,7 +438,44 @@ export default function App() {
           engineRef.current?.startCelebration();
           setActivePreset('balcony');
           setCelebrationPhase('fireworks');
+          setBalloonState(null);
           pushNotice(`${byName} started the Christmas celebration on the balcony.`, 'warm');
+          return;
+        }
+
+        if (type === 'balloon:start') {
+          const nextPartners = Array.isArray(msg.partners) ? (msg.partners as PartnerState[]) : null;
+          const byName = String(msg.byName || 'Someone');
+          setRoom((prev) => {
+            if (!prev) return prev;
+            return { ...prev, partners: nextPartners ?? prev.partners };
+          });
+          if (nextPartners) {
+            for (const p of nextPartners) {
+              engineRef.current?.upsertPartner(p);
+            }
+          }
+          setCelebrationPhase(null);
+          setActivePreset('balcony');
+          engineRef.current?.startBalloonRide();
+          pushNotice(`${byName} lifted you both into the hot air balloon.`, 'warm');
+          return;
+        }
+
+        if (type === 'balloon:exit') {
+          const nextPartners = Array.isArray(msg.partners) ? (msg.partners as PartnerState[]) : null;
+          setRoom((prev) => {
+            if (!prev) return prev;
+            return { ...prev, partners: nextPartners ?? prev.partners };
+          });
+          if (nextPartners) {
+            for (const p of nextPartners) {
+              engineRef.current?.upsertPartner(p);
+            }
+          }
+          setBalloonState(null);
+          engineRef.current?.stopBalloonRide();
+          setActivePreset('tpp');
           return;
         }
 
@@ -444,6 +503,7 @@ export default function App() {
     setFramesOpen(false);
     setCustomizeOpen(false);
     setCelebrationPhase(null);
+    setBalloonState(null);
     setNotice(null);
     engineRef.current?.setLobbyMode(true);
     window.history.replaceState({}, '', window.location.pathname);
@@ -494,6 +554,7 @@ export default function App() {
   const handleSelectPreset = (preset: CameraPreset) => {
     setActivePreset(preset);
     setCelebrationPhase(null);
+    setBalloonState(null);
     if (preset === 'balcony') {
       engineRef.current?.goToBalcony();
     } else {
@@ -505,7 +566,19 @@ export default function App() {
     if (!room) return;
     setFramesOpen(false);
     setCustomizeOpen(false);
+    setBalloonState(null);
     sendWs({ type: 'room:celebrate' });
+  };
+
+  const handleHotAirBalloon = () => {
+    if (!room) return;
+    setFramesOpen(false);
+    setCustomizeOpen(false);
+    if (balloonState) {
+      sendWs({ type: 'room:balloon:exit' });
+    } else {
+      sendWs({ type: 'room:balloon' });
+    }
   };
 
   const handleCloseCelebration = () => {
@@ -764,6 +837,18 @@ export default function App() {
                   <Gift className="w-3.5 h-3.5" />
                   Celebrate Christmas
                 </button>
+                <button
+                  type="button"
+                  onClick={handleHotAirBalloon}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    balloonState
+                      ? 'bg-[#b799dc] text-[#191220]'
+                      : 'bg-[#b799dc]/20 text-[#f1e6fc] border border-[#b799dc]/35 hover:bg-[#b799dc]/35'
+                  }`}
+                >
+                  <Flower2 className="w-3.5 h-3.5" />
+                  {balloonState ? 'Exit Balloon' : 'Hot Air Balloon'}
+                </button>
 
                 <div className="w-px h-6 bg-[#f4efe6]/12 mx-1 shrink-0" aria-hidden="true" />
 
@@ -828,9 +913,67 @@ export default function App() {
         </div>
       )}
 
+      {/* Hot Air Balloon Romantic Flower-Giving Caption */}
+      {room && balloonState?.phase === 'received' && (
+        <div className="fixed inset-x-0 top-24 sm:top-28 z-20 flex flex-col items-center pointer-events-none px-4 text-center animate-[fadeIn_0.8s_ease-out]">
+          <div className="flex items-center gap-2 mb-1.5">
+            <Heart className="w-4 h-4 fill-[#b799dc] text-[#b799dc]" />
+            <Heart className="w-5 h-5 fill-[#ec8fb2] text-[#ec8fb2]" />
+            <Heart className="w-4 h-4 fill-[#b799dc] text-[#b799dc]" />
+          </div>
+          <h2 className="font-display text-2xl sm:text-4xl font-semibold text-[#ffeef7] [text-shadow:0_2px_18px_rgba(236,143,178,0.85),0_1px_4px_rgba(0,0,0,0.9)]">
+            {balloonState.giverName} gave flowers to {balloonState.receiverName}
+          </h2>
+          <div className="pointer-events-auto mt-3 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => sendWs({ type: 'room:balloon' })}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#ec8fb2] text-[#1f121b] text-xs font-semibold hover:bg-[#f2a6c4] transition-colors whitespace-nowrap"
+            >
+              <Flower2 className="w-3.5 h-3.5" />
+              Replay
+            </button>
+            <button
+              type="button"
+              onClick={() => sendWs({ type: 'room:balloon:exit' })}
+              className="px-3.5 py-1.5 rounded-lg bg-[#16131c]/88 border border-[#f4efe6]/18 text-[#f4efe6] text-xs font-medium hover:bg-[#241f2e] transition-colors whitespace-nowrap"
+            >
+              Back to Room
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Mobile / Touch Virtual Joystick (hidden on laptop/desktop fine-pointer screens) */}
-      {room && isMobileOrTouch && !framesOpen && !customizeOpen && !celebrationPhase && !isCuddling && (
+      {room && isMobileOrTouch && !framesOpen && !customizeOpen && !celebrationPhase && !balloonState && !isCuddling && (
         <MobileJoystick onChange={handleJoystickChange} />
+      )}
+
+      {/* Separate Mobile Camera Zoom In / Zoom Out Controls */}
+      {room && isMobileOrTouch && !framesOpen && !customizeOpen && (
+        <div
+          className="fixed right-5 bottom-28 z-20 flex flex-col gap-2.5 touch-none select-none"
+          onPointerDown={(e) => e.stopPropagation()}
+          onPointerMove={(e) => e.stopPropagation()}
+          onPointerUp={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            aria-label="Zoom in camera"
+            onClick={() => engineRef.current?.zoomCamera(-0.42)}
+            className="w-11 h-11 rounded-full bg-[#16131c]/78 border border-[#f4efe6]/22 text-[#f4efe6] active:bg-[#b799dc] active:text-[#17121e] flex items-center justify-center shadow-lg transition-colors"
+          >
+            <Plus className="w-5 h-5" />
+          </button>
+          <button
+            type="button"
+            aria-label="Zoom out camera"
+            onClick={() => engineRef.current?.zoomCamera(0.42)}
+            className="w-11 h-11 rounded-full bg-[#16131c]/78 border border-[#f4efe6]/22 text-[#f4efe6] active:bg-[#b799dc] active:text-[#17121e] flex items-center justify-center shadow-lg transition-colors"
+          >
+            <Minus className="w-5 h-5" />
+          </button>
+        </div>
       )}
 
       {/* Wall Frames Upload Drawer */}

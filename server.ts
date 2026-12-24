@@ -27,7 +27,7 @@ const VALID_ACCESSORY = new Set<Accessory>(['none', 'santaHat', 'scarf', 'earmuf
 const VALID_GENDER = new Set<Gender>(['girl', 'boy', 'other']);
 const VALID_FRAME_IDS = new Set<FrameId>(['sofa', 'bed', 'balcony']);
 const VALID_CAT_IDS = new Set<CatId>(['mochi', 'luna']);
-const VALID_POSES = new Set<AvatarPose>(['idle', 'walking', 'cuddling', 'balcony', 'sitting', 'petting', 'patting']);
+const VALID_POSES = new Set<AvatarPose>(['idle', 'walking', 'cuddling', 'balcony', 'sitting', 'balloon', 'petting', 'patting']);
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const IMAGE_DATA_URL_RE = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 
@@ -529,6 +529,40 @@ async function startServer() {
             partners: seated,
             lightsOn: false,
             startedAt: Date.now(),
+          });
+          break;
+        }
+        case 'room:balloon': {
+          const riders: PartnerState[] = [];
+          for (const p of room.partners.values()) {
+            p.state.pose = 'balloon';
+            p.state.bedSide = null;
+            p.state.actionNonce += 1;
+            riders.push(p.state);
+          }
+          broadcast(room, {
+            type: 'balloon:start',
+            byName: me.state.name,
+            partners: riders,
+            startedAt: Date.now(),
+          });
+          break;
+        }
+        case 'room:balloon:exit': {
+          const exited: PartnerState[] = [];
+          for (const p of room.partners.values()) {
+            if (p.state.pose === 'balloon') {
+              p.state.pose = 'balcony';
+              p.state.x = p.state.slot === 0 ? 6.25 : 6.25;
+              p.state.z = p.state.slot === 0 ? 0.15 : 1.05;
+              p.state.rotY = Math.PI * 0.54;
+              p.state.actionNonce += 1;
+            }
+            exited.push(p.state);
+          }
+          broadcast(room, {
+            type: 'balloon:exit',
+            partners: exited,
           });
           break;
         }
