@@ -23,6 +23,7 @@ import {
 import { CustomizeDrawer } from './components/CustomizeDrawer.tsx';
 import { FramesDrawer } from './components/FramesDrawer.tsx';
 import { LobbyOverlay } from './components/LobbyOverlay.tsx';
+import { MobileJoystick } from './components/MobileJoystick.tsx';
 import { RoomEngine, type CameraPreset } from './scene/RoomEngine.ts';
 import { cozySound } from './scene/sound.ts';
 import type {
@@ -68,9 +69,27 @@ export default function App() {
   const [contextLost, setContextLost] = useState(false);
   const [activePreset, setActivePreset] = useState<CameraPreset>('tpp');
   const [celebrationPhase, setCelebrationPhase] = useState<'fireworks' | 'happyChristmas' | 'iLoveYou' | null>(null);
+  const [isMobileOrTouch, setIsMobileOrTouch] = useState(false);
 
   roomRef.current = room;
   myIdRef.current = myId;
+
+  useEffect(() => {
+    const coarseMq = window.matchMedia('(pointer: coarse)');
+    const widthMq = window.matchMedia('(max-width: 767px)');
+    const update = () => setIsMobileOrTouch(coarseMq.matches || widthMq.matches);
+    update();
+    coarseMq.addEventListener('change', update);
+    widthMq.addEventListener('change', update);
+    return () => {
+      coarseMq.removeEventListener('change', update);
+      widthMq.removeEventListener('change', update);
+    };
+  }, []);
+
+  const handleJoystickChange = useCallback((strafe: number, forward: number) => {
+    engineRef.current?.setJoystickInput(strafe, forward);
+  }, []);
 
   const pushNotice = useCallback((text: string, kind: 'info' | 'warm' = 'info') => {
     const id = noticeIdRef.current++;
@@ -807,6 +826,11 @@ export default function App() {
             Made by Aarnav With Love
           </div>
         </div>
+      )}
+
+      {/* Mobile / Touch Virtual Joystick (hidden on laptop/desktop fine-pointer screens) */}
+      {room && isMobileOrTouch && !framesOpen && !customizeOpen && !celebrationPhase && !isCuddling && (
+        <MobileJoystick onChange={handleJoystickChange} />
       )}
 
       {/* Wall Frames Upload Drawer */}

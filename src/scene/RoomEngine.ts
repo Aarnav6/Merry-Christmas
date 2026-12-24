@@ -212,6 +212,8 @@ export class RoomEngine {
   // Avatar & interaction timers
   private localWalkTarget: { x: number; z: number } | null = null;
   private keysDown = new Set<string>();
+  private joyForward = 0;
+  private joyStrafe = 0;
   private lastMoveSend = 0;
   private patTimers = new Map<string, number>();
   private receivedPatTimers = new Map<string, number>();
@@ -1797,6 +1799,11 @@ export class RoomEngine {
     this.snowing = snowing;
   }
 
+  public setJoystickInput(strafe: number, forward: number) {
+    this.joyStrafe = THREE.MathUtils.clamp(strafe, -1, 1);
+    this.joyForward = THREE.MathUtils.clamp(forward, -1, 1);
+  }
+
   public updateFrame(frame: WallFrameState) {
     const handle = this.frameHandles.get(frame.id);
     if (!handle) return;
@@ -2112,12 +2119,17 @@ export class RoomEngine {
       if (me && me.pose !== 'cuddling') {
         const hasTurnLeft = this.keysDown.has('KeyQ');
         const hasTurnRight = this.keysDown.has('KeyE');
-        const forwardInput =
+        let forwardInput =
           (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp') ? 1 : 0) -
           (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown') ? 1 : 0);
-        const strafeInput =
+        let strafeInput =
           (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight') ? 1 : 0) -
           (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft') ? 1 : 0);
+
+        if (Math.abs(this.joyForward) > 0.01 || Math.abs(this.joyStrafe) > 0.01) {
+          forwardInput = this.joyForward;
+          strafeInput = this.joyStrafe;
+        }
 
         let moved = false;
         if (hasTurnLeft || hasTurnRight) {
