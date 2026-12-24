@@ -12,7 +12,9 @@ export type AvatarPose =
   | 'sitting'
   | 'balloon'
   | 'petting'
-  | 'patting';
+  | 'patting'
+  | 'kissing'
+  | 'hugging';
 
 export type FrameId = 'sofa' | 'bed' | 'balcony';
 
@@ -66,6 +68,14 @@ export interface WallFrameState {
   updatedAt: number;
 }
 
+export interface ChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  sentAt: number;
+}
+
 export interface RoomSnapshot {
   code: string;
   lightsOn: boolean;
@@ -73,6 +83,7 @@ export interface RoomSnapshot {
   partners: PartnerState[];
   cats: CatState[];
   frames: WallFrameState[];
+  chat: ChatMessage[];
   createdAt: number;
 }
 

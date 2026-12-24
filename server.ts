@@ -9,6 +9,7 @@ import type {
   AvatarPose,
   CatId,
   CatState,
+  ChatMessage,
   CouchTreat,
   CouchZone,
   FrameId,
@@ -29,7 +30,18 @@ const VALID_ACCESSORY = new Set<Accessory>(['none', 'santaHat', 'scarf', 'earmuf
 const VALID_GENDER = new Set<Gender>(['girl', 'boy', 'other']);
 const VALID_FRAME_IDS = new Set<FrameId>(['sofa', 'bed', 'balcony']);
 const VALID_CAT_IDS = new Set<CatId>(['mochi', 'luna']);
-const VALID_POSES = new Set<AvatarPose>(['idle', 'walking', 'cuddling', 'balcony', 'sitting', 'balloon', 'petting', 'patting']);
+const VALID_POSES = new Set<AvatarPose>([
+  'idle',
+  'walking',
+  'cuddling',
+  'balcony',
+  'sitting',
+  'balloon',
+  'petting',
+  'patting',
+  'kissing',
+  'hugging',
+]);
 const VALID_TREATS = new Set<CouchTreat>(['coffee', 'cake', 'pasta']);
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const IMAGE_DATA_URL_RE = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
@@ -47,6 +59,7 @@ interface InternalRoom {
   partners: Map<string, ConnectedPartner>;
   cats: CatState[];
   frames: WallFrameState[];
+  chat: ChatMessage[];
   createdAt: number;
   cleanupTimer: NodeJS.Timeout | null;
 }
@@ -137,6 +150,7 @@ function createRoom(): InternalRoom {
     partners: new Map(),
     cats: createInitialCats(),
     frames: createInitialFrames(),
+    chat: [],
     createdAt: Date.now(),
     cleanupTimer: null,
   };
@@ -151,11 +165,12 @@ function destroyRoom(code: string) {
     clearTimeout(room.cleanupTimer);
     room.cleanupTimer = null;
   }
-  // Explicitly clear all photos & partner records from memory
+  // Explicitly clear all photos, chat messages & partner records from memory
   for (const frame of room.frames) {
     frame.imageDataUrl = null;
   }
   room.frames.length = 0;
+  room.chat.length = 0;
   room.partners.clear();
   room.cats.length = 0;
   rooms.delete(code);
@@ -193,6 +208,7 @@ function getRoomSnapshot(room: InternalRoom): RoomSnapshot {
     partners: Array.from(room.partners.values()).map((p) => p.state),
     cats: room.cats,
     frames: room.frames,
+    chat: room.chat,
     createdAt: room.createdAt,
   };
 }
@@ -434,12 +450,50 @@ async function startServer() {
           break;
         }
         case 'partner:pat': {
+          const target = Array.from(room.partners.values()).find((p) => p.state.id !== me.state.id);
+          const updatedPartners: PartnerState[] = [];
+          if (target) {
+            const bothStanding =
+              me.state.pose !== 'cuddling' &&
+              me.state.pose !== 'sitting' &&
+              me.state.pose !== 'balloon' &&
+              target.state.pose !== 'cuddling' &&
+              target.state.pose !== 'sitting' &&
+              target.state.pose !== 'balloon';
+
+            if (bothStanding) {
+              const rawDx = target.state.x - me.state.x;
+              const rawDz = target.state.z - me.state.z;
+              const dist = Math.hypot(rawDx, rawDz);
+              // Step within cozy patting distance (0.64m apart)
+              const dirX = dist > 0.01 ? rawDx / dist : 1;
+              const dirZ = dist > 0.01 ? rawDz / dist : 0;
+              const midX = (me.state.x + target.state.x) * 0.5;
+              const midZ = (me.state.z + target.state.z) * 0.5;
+              const desiredX = dist > 0.9 ? target.state.x - dirX * 0.64 : midX - dirX * 0.32;
+              const desiredZ = dist > 0.9 ? target.state.z - dirZ * 0.64 : midZ - dirZ * 0.32;
+              me.state.x = clampCoord(desiredX, -4.35, 8.05, me.state.x);
+              me.state.z = clampCoord(desiredZ, -2.75, 3.05, me.state.z);
+              if (dist <= 0.9) {
+                target.state.x = clampCoord(midX + dirX * 0.32, -4.35, 8.05, target.state.x);
+                target.state.z = clampCoord(midZ + dirZ * 0.32, -2.75, 3.05, target.state.z);
+              }
+            }
+
+            // Force BOTH models to face directly toward each other!
+            const fdx = target.state.x - me.state.x;
+            const fdz = target.state.z - me.state.z;
+            if (Math.hypot(fdx, fdz) > 0.001) {
+              me.state.rotY = Math.atan2(fdx, fdz);
+              target.state.rotY = Math.atan2(-fdx, -fdz);
+            }
+            target.state.actionNonce += 1;
+            updatedPartners.push(me.state, target.state);
+          } else {
+            updatedPartners.push(me.state);
+          }
           me.state.pose = 'patting';
           me.state.actionNonce += 1;
-          const target = Array.from(room.partners.values()).find((p) => p.state.id !== me.state.id);
-          if (target) {
-            target.state.actionNonce += 1;
-          }
           broadcast(room, {
             type: 'interaction:pat',
             fromId: me.state.id,
@@ -447,6 +501,136 @@ async function startServer() {
             toId: target?.state.id ?? null,
             toName: target?.state.name ?? null,
             nonce: me.state.actionNonce,
+            partners: updatedPartners,
+          });
+          break;
+        }
+        case 'partner:kiss': {
+          const target = Array.from(room.partners.values()).find((p) => p.state.id !== me.state.id);
+          const updatedPartners: PartnerState[] = [];
+          if (target) {
+            const bothStanding =
+              me.state.pose !== 'cuddling' &&
+              me.state.pose !== 'sitting' &&
+              me.state.pose !== 'balloon' &&
+              target.state.pose !== 'cuddling' &&
+              target.state.pose !== 'sitting' &&
+              target.state.pose !== 'balloon';
+
+            if (bothStanding) {
+              const rawDx = target.state.x - me.state.x;
+              const rawDz = target.state.z - me.state.z;
+              const dist = Math.hypot(rawDx, rawDz);
+              const dirX = dist > 0.01 ? rawDx / dist : 1;
+              const dirZ = dist > 0.01 ? rawDz / dist : 0;
+              const centerX = dist > 1.2 ? target.state.x - dirX * 0.23 : (me.state.x + target.state.x) * 0.5;
+              const centerZ = dist > 1.2 ? target.state.z - dirZ * 0.23 : (me.state.z + target.state.z) * 0.5;
+              const safeCX = clampCoord(centerX, -4.1, 7.85, centerX);
+              const safeCZ = clampCoord(centerZ, -2.55, 2.85, centerZ);
+              me.state.x = safeCX - dirX * 0.23;
+              me.state.z = safeCZ - dirZ * 0.23;
+              target.state.x = safeCX + dirX * 0.23;
+              target.state.z = safeCZ + dirZ * 0.23;
+              me.state.pose = 'kissing';
+              target.state.pose = 'kissing';
+            }
+
+            // Force BOTH models to face directly toward each other during the kiss!
+            const fdx = target.state.x - me.state.x;
+            const fdz = target.state.z - me.state.z;
+            if (Math.hypot(fdx, fdz) > 0.001) {
+              me.state.rotY = Math.atan2(fdx, fdz);
+              target.state.rotY = Math.atan2(-fdx, -fdz);
+            }
+            target.state.actionNonce += 1;
+            updatedPartners.push(me.state, target.state);
+          } else {
+            updatedPartners.push(me.state);
+          }
+          me.state.actionNonce += 1;
+          broadcast(room, {
+            type: 'interaction:kiss',
+            fromId: me.state.id,
+            fromName: me.state.name,
+            toId: target?.state.id ?? null,
+            toName: target?.state.name ?? null,
+            nonce: me.state.actionNonce,
+            partners: updatedPartners,
+          });
+          break;
+        }
+        case 'partner:hug': {
+          const target = Array.from(room.partners.values()).find((p) => p.state.id !== me.state.id);
+          const updatedPartners: PartnerState[] = [];
+          if (target) {
+            const bothStanding =
+              me.state.pose !== 'cuddling' &&
+              me.state.pose !== 'sitting' &&
+              me.state.pose !== 'balloon' &&
+              target.state.pose !== 'cuddling' &&
+              target.state.pose !== 'sitting' &&
+              target.state.pose !== 'balloon';
+
+            if (bothStanding) {
+              const rawDx = target.state.x - me.state.x;
+              const rawDz = target.state.z - me.state.z;
+              const dist = Math.hypot(rawDx, rawDz);
+              const dirX = dist > 0.01 ? rawDx / dist : 1;
+              const dirZ = dist > 0.01 ? rawDz / dist : 0;
+              const centerX = dist > 1.2 ? target.state.x - dirX * 0.21 : (me.state.x + target.state.x) * 0.5;
+              const centerZ = dist > 1.2 ? target.state.z - dirZ * 0.21 : (me.state.z + target.state.z) * 0.5;
+              const safeCX = clampCoord(centerX, -4.1, 7.85, centerX);
+              const safeCZ = clampCoord(centerZ, -2.55, 2.85, centerZ);
+              me.state.x = safeCX - dirX * 0.21;
+              me.state.z = safeCZ - dirZ * 0.21;
+              target.state.x = safeCX + dirX * 0.21;
+              target.state.z = safeCZ + dirZ * 0.21;
+              me.state.pose = 'hugging';
+              target.state.pose = 'hugging';
+            }
+
+            // Force BOTH models to face directly toward each other during the hug!
+            const fdx = target.state.x - me.state.x;
+            const fdz = target.state.z - me.state.z;
+            if (Math.hypot(fdx, fdz) > 0.001) {
+              me.state.rotY = Math.atan2(fdx, fdz);
+              target.state.rotY = Math.atan2(-fdx, -fdz);
+            }
+            target.state.actionNonce += 1;
+            updatedPartners.push(me.state, target.state);
+          } else {
+            updatedPartners.push(me.state);
+          }
+          me.state.actionNonce += 1;
+          broadcast(room, {
+            type: 'interaction:hug',
+            fromId: me.state.id,
+            fromName: me.state.name,
+            toId: target?.state.id ?? null,
+            toName: target?.state.name ?? null,
+            nonce: me.state.actionNonce,
+            partners: updatedPartners,
+          });
+          break;
+        }
+        case 'chat:send': {
+          const rawText = typeof msg.text === 'string' ? msg.text : '';
+          const cleaned = rawText.trim().replace(/\s+/g, ' ').slice(0, 220);
+          if (!cleaned) break;
+          const message: ChatMessage = {
+            id: crypto.randomUUID(),
+            senderId: me.state.id,
+            senderName: me.state.name,
+            text: cleaned,
+            sentAt: Date.now(),
+          };
+          room.chat.push(message);
+          if (room.chat.length > 80) {
+            room.chat.splice(0, room.chat.length - 80);
+          }
+          broadcast(room, {
+            type: 'chat:message',
+            message,
           });
           break;
         }

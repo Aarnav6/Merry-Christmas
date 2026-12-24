@@ -18,15 +18,18 @@ import {
   Lightbulb,
   LightbulbOff,
   LogOut,
+  MessageCircle,
   Minus,
   Moon,
   Plus,
+  Smile,
   TreePine,
   UserCog,
   UtensilsCrossed,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { ChatDrawer } from './components/ChatDrawer.tsx';
 import { CustomizeDrawer } from './components/CustomizeDrawer.tsx';
 import { FramesDrawer } from './components/FramesDrawer.tsx';
 import { LobbyOverlay } from './components/LobbyOverlay.tsx';
@@ -37,6 +40,7 @@ import type {
   AvatarAppearance,
   AvatarPose,
   CatId,
+  ChatMessage,
   CouchTreat,
   CouchZone,
   FrameId,
@@ -72,6 +76,10 @@ export default function App() {
   const [framesOpen, setFramesOpen] = useState(false);
   const [activeFrameId, setActiveFrameId] = useState<FrameId | null>('sofa');
   const [customizeOpen, setCustomizeOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [unreadChat, setUnreadChat] = useState(0);
+  const chatOpenRef = useRef(false);
+  chatOpenRef.current = chatOpen;
   const [copiedLink, setCopiedLink] = useState(false);
   const [soundOn, setSoundOn] = useState(true);
   const [notice, setNotice] = useState<NoticeEvent | null>(null);
@@ -207,12 +215,50 @@ export default function App() {
       pushNotice('Share the room link so your partner can join and pat each other.', 'info');
       return;
     }
-    if (other.pose !== 'cuddling') {
-      engineRef.current?.walkMyAvatarTo(other.x - 0.58, other.z + 0.25);
-    }
     sendWs({ type: 'partner:pat' });
     cozySound.playPatChime();
   }, [pushNotice, sendWs]);
+
+  const handleKissPartner = useCallback(() => {
+    const curRoom = roomRef.current;
+    const curId = myIdRef.current;
+    if (!curRoom || !curId) return;
+    const other = curRoom.partners.find((p) => p.id !== curId);
+    if (!other) {
+      pushNotice('Share the room link so your partner can join for a kiss.', 'info');
+      return;
+    }
+    sendWs({ type: 'partner:kiss' });
+    cozySound.playKissSound();
+  }, [pushNotice, sendWs]);
+
+  const handleHugPartner = useCallback(() => {
+    const curRoom = roomRef.current;
+    const curId = myIdRef.current;
+    if (!curRoom || !curId) return;
+    const other = curRoom.partners.find((p) => p.id !== curId);
+    if (!other) {
+      pushNotice('Share the room link so your partner can join for a hug.', 'info');
+      return;
+    }
+    sendWs({ type: 'partner:hug' });
+    cozySound.playHugSound();
+  }, [pushNotice, sendWs]);
+
+  const handleSendChat = useCallback(
+    (text: string) => {
+      sendWs({ type: 'chat:send', text });
+    },
+    [sendWs],
+  );
+
+  const handleToggleChat = useCallback(() => {
+    setChatOpen((prev) => {
+      const next = !prev;
+      if (next) setUnreadChat(0);
+      return next;
+    });
+  }, []);
 
   // Mount Three.js RoomEngine once in isolated ref container
   useEffect(() => {
@@ -449,9 +495,74 @@ export default function App() {
           const toId = msg.toId ? String(msg.toId) : null;
           const fromName = String(msg.fromName || 'Partner');
           const toName = msg.toName ? String(msg.toName) : null;
-          engineRef.current?.triggerPatEffect(fromId, toId);
+          const updated = Array.isArray(msg.partners) ? (msg.partners as PartnerState[]) : undefined;
+          if (updated && updated.length > 0) {
+            setRoom((prev) => {
+              if (!prev) return prev;
+              const byId = new Map(prev.partners.map((p) => [p.id, p]));
+              for (const u of updated) byId.set(u.id, u);
+              return { ...prev, partners: Array.from(byId.values()) };
+            });
+          }
+          engineRef.current?.triggerPatEffect(fromId, toId, updated);
           if (fromId !== myIdRef.current) cozySound.playPatChime();
           pushNotice(toName ? `${fromName} gently patted ${toName}.` : `${fromName} waved warmly.`, 'warm');
+          return;
+        }
+
+        if (type === 'interaction:kiss') {
+          const fromId = String(msg.fromId);
+          const toId = msg.toId ? String(msg.toId) : null;
+          const fromName = String(msg.fromName || 'Partner');
+          const toName = msg.toName ? String(msg.toName) : null;
+          const updated = Array.isArray(msg.partners) ? (msg.partners as PartnerState[]) : undefined;
+          if (updated && updated.length > 0) {
+            setRoom((prev) => {
+              if (!prev) return prev;
+              const byId = new Map(prev.partners.map((p) => [p.id, p]));
+              for (const u of updated) byId.set(u.id, u);
+              return { ...prev, partners: Array.from(byId.values()) };
+            });
+          }
+          engineRef.current?.triggerKissEffect(fromId, toId, updated);
+          if (fromId !== myIdRef.current) cozySound.playKissSound();
+          pushNotice(toName ? `${fromName} kissed ${toName}.` : `${fromName} sent a kiss.`, 'warm');
+          return;
+        }
+
+        if (type === 'interaction:hug') {
+          const fromId = String(msg.fromId);
+          const toId = msg.toId ? String(msg.toId) : null;
+          const fromName = String(msg.fromName || 'Partner');
+          const toName = msg.toName ? String(msg.toName) : null;
+          const updated = Array.isArray(msg.partners) ? (msg.partners as PartnerState[]) : undefined;
+          if (updated && updated.length > 0) {
+            setRoom((prev) => {
+              if (!prev) return prev;
+              const byId = new Map(prev.partners.map((p) => [p.id, p]));
+              for (const u of updated) byId.set(u.id, u);
+              return { ...prev, partners: Array.from(byId.values()) };
+            });
+          }
+          engineRef.current?.triggerHugEffect(fromId, toId, updated);
+          if (fromId !== myIdRef.current) cozySound.playHugSound();
+          pushNotice(toName ? `${fromName} hugged ${toName} warmly.` : `${fromName} opened their arms.`, 'warm');
+          return;
+        }
+
+        if (type === 'chat:message') {
+          const message = msg.message as ChatMessage;
+          if (!message) return;
+          setRoom((prev) => {
+            if (!prev) return prev;
+            const nextChat = [...(prev.chat || []), message].slice(-80);
+            return { ...prev, chat: nextChat };
+          });
+          if (!chatOpenRef.current && message.senderId !== myIdRef.current) {
+            setUnreadChat((c) => c + 1);
+            cozySound.playPatChime();
+            pushNotice(`${message.senderName}: ${message.text}`, 'info');
+          }
           return;
         }
 
@@ -612,6 +723,8 @@ export default function App() {
     setMyId(null);
     setFramesOpen(false);
     setCustomizeOpen(false);
+    setChatOpen(false);
+    setUnreadChat(0);
     setCelebrationPhase(null);
     setBalloonState(null);
     setTreatBanner(null);
@@ -980,6 +1093,39 @@ export default function App() {
                 </button>
                 <button
                   type="button"
+                  onClick={handleKissPartner}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-[#ec8fb2]/22 text-[#ffe5f1] hover:bg-[#ec8fb2]/35 border border-[#ec8fb2]/30 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Heart className="w-3.5 h-3.5 fill-[#ec8fb2] text-[#ec8fb2]" />
+                  Kiss
+                </button>
+                <button
+                  type="button"
+                  onClick={handleHugPartner}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-[#b799dc]/22 text-[#f1e6fc] hover:bg-[#b799dc]/35 border border-[#b799dc]/30 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Smile className="w-3.5 h-3.5" />
+                  Hug
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleChat}
+                  className={`relative inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    chatOpen
+                      ? 'bg-[#b799dc] text-[#17121e]'
+                      : 'text-[#f4efe6] hover:bg-[#f4efe6]/10'
+                  }`}
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  Chat
+                  {unreadChat > 0 && !chatOpen && (
+                    <span className="ml-0.5 inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-[#ec8fb2] text-[#1d111a] text-[10px] font-bold">
+                      {unreadChat}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
                   onClick={() => handlePetCat()}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium text-[#f4efe6] hover:bg-[#f4efe6]/10 transition-colors whitespace-nowrap shrink-0"
                 >
@@ -1140,7 +1286,7 @@ export default function App() {
       )}
 
       {/* Separate Mobile Camera Zoom In / Zoom Out Controls */}
-      {room && isMobileOrTouch && !framesOpen && !customizeOpen && (
+      {room && isMobileOrTouch && !framesOpen && !customizeOpen && !chatOpen && (
         <div
           className="fixed right-5 bottom-28 z-20 flex flex-col gap-2.5 touch-none select-none"
           onPointerDown={(e) => e.stopPropagation()}
@@ -1185,6 +1331,16 @@ export default function App() {
           initialAppearance={me.appearance}
           onSave={handleCustomizeSave}
           onClose={() => setCustomizeOpen(false)}
+        />
+      )}
+
+      {/* Ephemeral Real-Time Room Chat Drawer */}
+      {room && chatOpen && (
+        <ChatDrawer
+          messages={room.chat || []}
+          myId={myId}
+          onSend={handleSendChat}
+          onClose={() => setChatOpen(false)}
         />
       )}
     </div>

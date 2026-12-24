@@ -247,6 +247,48 @@ class CozySound {
       osc.stop(t + 0.4);
     });
   }
+
+  public playKissSound() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = [587.33, 739.99, 880, 1174.66]; // Tender Dmaj shimmer
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      const t = now + i * 0.085;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.048, t + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.85);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.9);
+    });
+  }
+
+  public playHugSound() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = [349.23, 440, 523.25, 659.25]; // Warm cozy Fmaj7 embrace
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      const t = now + i * 0.095;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.042, t + 0.05);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t + 1.15);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 1.2);
+    });
+  }
 }
 
 export const cozySound = new CozySound();

@@ -261,6 +261,11 @@ export class RoomEngine {
   private lastMoveSend = 0;
   private patTimers = new Map<string, number>();
   private receivedPatTimers = new Map<string, number>();
+  private kissTimers = new Map<string, number>();
+  private kissHeartCooldown = 0;
+  private hugTimers = new Map<string, number>();
+  private hugHeartCooldown = 0;
+  private interactionPair: { a: string; b: string } | null = null;
   private petTimers = new Map<string, number>();
   private cuddleCount = 0;
   private lastHeartTime = 0;
@@ -393,7 +398,12 @@ export class RoomEngine {
         this.moveBasisYaw = this.tppYaw;
       } else if (this.myId) {
         const me = this.partnersData.get(this.myId);
-        if (me && me.pose !== 'cuddling' && me.pose !== 'sitting') {
+        const busyFaceLock =
+          (this.patTimers.get(this.myId) ?? 0) > 0 ||
+          (this.receivedPatTimers.get(this.myId) ?? 0) > 0 ||
+          (this.kissTimers.get(this.myId) ?? 0) > 0 ||
+          (this.hugTimers.get(this.myId) ?? 0) > 0;
+        if (me && me.pose !== 'cuddling' && me.pose !== 'sitting' && !busyFaceLock) {
           me.rotY = this.tppYaw;
         }
       }
@@ -2352,15 +2362,89 @@ export class RoomEngine {
     this.partnersData.delete(partnerId);
   }
 
-  public triggerPatEffect(fromId: string, toId: string | null) {
-    this.patTimers.set(fromId, 1.5);
+  public triggerPatEffect(fromId: string, toId: string | null, partners?: PartnerState[]) {
+    if (partners) {
+      for (const up of partners) {
+        this.upsertPartner(up);
+      }
+    }
+    this.localWalkTarget = null;
+    this.patTimers.set(fromId, 1.8);
     if (toId) {
-      this.receivedPatTimers.set(toId, 1.5);
-      const target = this.partnersData.get(toId);
-      if (target) this.spawnHearts(target.x, 1.72, target.z, 6);
+      this.receivedPatTimers.set(toId, 1.8);
+      this.interactionPair = { a: fromId, b: toId };
+      const a = this.partnersData.get(fromId);
+      const b = this.partnersData.get(toId);
+      if (a && b) {
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        if (Math.hypot(dx, dz) > 0.001) {
+          a.rotY = Math.atan2(dx, dz);
+          b.rotY = Math.atan2(-dx, -dz);
+        }
+        this.spawnHearts(b.x, 1.72, b.z, 6);
+      }
     } else {
       const from = this.partnersData.get(fromId);
       if (from) this.spawnHearts(from.x, 1.72, from.z, 4);
+    }
+  }
+
+  public triggerKissEffect(fromId: string, toId: string | null, partners?: PartnerState[]) {
+    if (partners) {
+      for (const up of partners) {
+        this.upsertPartner(up);
+      }
+    }
+    this.localWalkTarget = null;
+    this.kissTimers.set(fromId, 2.8);
+    this.kissHeartCooldown = 0;
+    if (toId) {
+      this.kissTimers.set(toId, 2.8);
+      this.interactionPair = { a: fromId, b: toId };
+      const a = this.partnersData.get(fromId);
+      const b = this.partnersData.get(toId);
+      if (a && b) {
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        if (Math.hypot(dx, dz) > 0.001) {
+          a.rotY = Math.atan2(dx, dz);
+          b.rotY = Math.atan2(-dx, -dz);
+        }
+        this.spawnHearts((a.x + b.x) * 0.5, 1.62, (a.z + b.z) * 0.5, 8);
+      }
+    } else {
+      const from = this.partnersData.get(fromId);
+      if (from) this.spawnHearts(from.x, 1.65, from.z, 5);
+    }
+  }
+
+  public triggerHugEffect(fromId: string, toId: string | null, partners?: PartnerState[]) {
+    if (partners) {
+      for (const up of partners) {
+        this.upsertPartner(up);
+      }
+    }
+    this.localWalkTarget = null;
+    this.hugTimers.set(fromId, 3.2);
+    this.hugHeartCooldown = 0;
+    if (toId) {
+      this.hugTimers.set(toId, 3.2);
+      this.interactionPair = { a: fromId, b: toId };
+      const a = this.partnersData.get(fromId);
+      const b = this.partnersData.get(toId);
+      if (a && b) {
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        if (Math.hypot(dx, dz) > 0.001) {
+          a.rotY = Math.atan2(dx, dz);
+          b.rotY = Math.atan2(-dx, -dz);
+        }
+        this.spawnHearts((a.x + b.x) * 0.5, 1.56, (a.z + b.z) * 0.5, 7);
+      }
+    } else {
+      const from = this.partnersData.get(fromId);
+      if (from) this.spawnHearts(from.x, 1.58, from.z, 4);
     }
   }
 
@@ -2825,7 +2909,43 @@ export class RoomEngine {
       }
     }
 
-    // 4. Update Avatar Rigs (walking swing, cuddling together in bed, patting, petting!)
+    // 4. Update Avatar Rigs (walking swing, cuddling together in bed, patting, kissing, petting!)
+    // Lock both partners to face directly toward each other whenever kissing or patting!
+    if (this.interactionPair) {
+      const pa = this.partnersData.get(this.interactionPair.a);
+      const pb = this.partnersData.get(this.interactionPair.b);
+      const activePair =
+        (this.patTimers.get(this.interactionPair.a) ?? 0) > 0 ||
+        (this.receivedPatTimers.get(this.interactionPair.b) ?? 0) > 0 ||
+        (this.kissTimers.get(this.interactionPair.a) ?? 0) > 0 ||
+        (this.kissTimers.get(this.interactionPair.b) ?? 0) > 0 ||
+        (this.hugTimers.get(this.interactionPair.a) ?? 0) > 0 ||
+        (this.hugTimers.get(this.interactionPair.b) ?? 0) > 0;
+      if (pa && pb && activePair) {
+        const dx = pb.x - pa.x;
+        const dz = pb.z - pa.z;
+        if (Math.hypot(dx, dz) > 0.001) {
+          pa.rotY = Math.atan2(dx, dz);
+          pb.rotY = Math.atan2(-dx, -dz);
+        }
+        if ((this.kissTimers.get(this.interactionPair.a) ?? 0) > 0) {
+          this.kissHeartCooldown -= dt;
+          if (this.kissHeartCooldown <= 0) {
+            this.kissHeartCooldown = 0.55;
+            this.spawnHearts((pa.x + pb.x) * 0.5, 1.62, (pa.z + pb.z) * 0.5, 2);
+          }
+        } else if ((this.hugTimers.get(this.interactionPair.a) ?? 0) > 0) {
+          this.hugHeartCooldown -= dt;
+          if (this.hugHeartCooldown <= 0) {
+            this.hugHeartCooldown = 0.65;
+            this.spawnHearts((pa.x + pb.x) * 0.5, 1.56, (pa.z + pb.z) * 0.5, 2);
+          }
+        }
+      } else if (!activePair) {
+        this.interactionPair = null;
+      }
+    }
+
     let cuddlingPartners = 0;
     for (const [id, p] of this.partnersData.entries()) {
       const rig = this.avatarRigs.get(id);
@@ -2835,6 +2955,18 @@ export class RoomEngine {
       this.patTimers.set(id, patT);
       const recvPatT = Math.max(0, (this.receivedPatTimers.get(id) ?? 0) - dt);
       this.receivedPatTimers.set(id, recvPatT);
+      const prevKissT = this.kissTimers.get(id) ?? 0;
+      const kissT = Math.max(0, prevKissT - dt);
+      this.kissTimers.set(id, kissT);
+      if (prevKissT > 0 && kissT === 0 && p.pose === 'kissing') {
+        p.pose = p.x > 5.3 ? 'balcony' : 'idle';
+      }
+      const prevHugT = this.hugTimers.get(id) ?? 0;
+      const hugT = Math.max(0, prevHugT - dt);
+      this.hugTimers.set(id, hugT);
+      if (prevHugT > 0 && hugT === 0 && p.pose === 'hugging') {
+        p.pose = p.x > 5.3 ? 'balcony' : 'idle';
+      }
       const petT = Math.max(0, (this.petTimers.get(id) ?? 0) - dt);
       this.petTimers.set(id, petT);
 
@@ -2844,7 +2976,16 @@ export class RoomEngine {
       rig.root.rotation.y = p.rotY;
 
       const isHappy =
-        p.pose === 'cuddling' || p.pose === 'sitting' || p.pose === 'balloon' || patT > 0 || recvPatT > 0 || petT > 0;
+        p.pose === 'cuddling' ||
+        p.pose === 'sitting' ||
+        p.pose === 'balloon' ||
+        p.pose === 'kissing' ||
+        p.pose === 'hugging' ||
+        kissT > 0 ||
+        hugT > 0 ||
+        patT > 0 ||
+        recvPatT > 0 ||
+        petT > 0;
       rig.faceMat.map = isHappy ? rig.faceTexHappy : rig.faceTexNormal;
 
       if (p.pose === 'balloon' && this.balloonActive) {
@@ -2997,14 +3138,62 @@ export class RoomEngine {
           rig.leftArm.rotation.z = 0;
           rig.rightArm.rotation.z = 0;
           rig.headGroup.rotation.z = 0;
-        } else if (patT > 0) {
-          // Reaching gentle patting gesture!
-          const patWave = Math.sin(this.elapsed * 12) * 0.25;
-          rig.rightArm.rotation.x = -1.65 + patWave;
-          rig.rightArm.rotation.z = -0.25;
-          rig.leftArm.rotation.x = -0.2;
+        } else if (kissT > 0) {
+          // Tender romantic kiss — both face each other, lean gently in with opposite slight head tilts!
+          const prog = Math.min(1, (2.8 - kissT) / 2.8);
+          const lean = Math.sin(prog * Math.PI);
+          rig.bodyPivot.rotation.x = THREE.MathUtils.damp(rig.bodyPivot.rotation.x, 0.14 * lean, 10, dt);
+          rig.headGroup.rotation.x = THREE.MathUtils.damp(rig.headGroup.rotation.x, 0.08 * lean, 10, dt);
+          rig.headGroup.rotation.z = THREE.MathUtils.damp(
+            rig.headGroup.rotation.z,
+            (p.slot === 0 ? 0.14 : -0.14) * lean,
+            10,
+            dt,
+          );
+          rig.leftArm.rotation.x = THREE.MathUtils.damp(rig.leftArm.rotation.x, -0.78 * lean, 10, dt);
+          rig.rightArm.rotation.x = THREE.MathUtils.damp(rig.rightArm.rotation.x, -0.78 * lean, 10, dt);
+          rig.leftArm.rotation.z = THREE.MathUtils.damp(rig.leftArm.rotation.z, 0.24 * lean, 10, dt);
+          rig.rightArm.rotation.z = THREE.MathUtils.damp(rig.rightArm.rotation.z, -0.24 * lean, 10, dt);
           rig.leftLeg.rotation.x = 0;
           rig.rightLeg.rotation.x = 0;
+        } else if (hugT > 0) {
+          // Warm cozy embrace — facing each other, arms wrapped wide, gentle sway side to side!
+          const prog = Math.min(1, (3.2 - hugT) / 3.2);
+          const hold = Math.sin(prog * Math.PI);
+          const sway = Math.sin(this.elapsed * 2.6) * 0.055 * hold;
+          rig.bodyPivot.rotation.x = THREE.MathUtils.damp(rig.bodyPivot.rotation.x, 0.16 * hold, 10, dt);
+          rig.bodyPivot.rotation.z = THREE.MathUtils.damp(rig.bodyPivot.rotation.z, sway, 8, dt);
+          rig.headGroup.rotation.x = THREE.MathUtils.damp(rig.headGroup.rotation.x, 0.06 * hold, 10, dt);
+          rig.headGroup.rotation.z = THREE.MathUtils.damp(
+            rig.headGroup.rotation.z,
+            (p.slot === 0 ? 0.22 : -0.22) * hold,
+            10,
+            dt,
+          );
+          rig.leftArm.rotation.x = THREE.MathUtils.damp(rig.leftArm.rotation.x, -1.25 * hold, 10, dt);
+          rig.rightArm.rotation.x = THREE.MathUtils.damp(rig.rightArm.rotation.x, -1.25 * hold, 10, dt);
+          rig.leftArm.rotation.z = THREE.MathUtils.damp(rig.leftArm.rotation.z, 0.42 * hold, 10, dt);
+          rig.rightArm.rotation.z = THREE.MathUtils.damp(rig.rightArm.rotation.z, -0.42 * hold, 10, dt);
+          rig.leftLeg.rotation.x = 0;
+          rig.rightLeg.rotation.x = 0;
+        } else if (patT > 0) {
+          // Reaching gentle patting gesture facing directly toward partner!
+          const patWave = Math.sin(this.elapsed * 12) * 0.25;
+          rig.bodyPivot.rotation.x = THREE.MathUtils.damp(rig.bodyPivot.rotation.x, 0.08, 8, dt);
+          rig.rightArm.rotation.x = -1.72 + patWave;
+          rig.rightArm.rotation.z = -0.18;
+          rig.leftArm.rotation.x = -0.2;
+          rig.headGroup.rotation.z = Math.sin(this.elapsed * 3.5) * 0.04;
+          rig.leftLeg.rotation.x = 0;
+          rig.rightLeg.rotation.x = 0;
+        } else if (recvPatT > 0) {
+          // Receiving pat — smiling directly back at partner with soft pleased nod!
+          rig.leftLeg.rotation.x = 0;
+          rig.rightLeg.rotation.x = 0;
+          rig.leftArm.rotation.x = THREE.MathUtils.damp(rig.leftArm.rotation.x, -0.12, 8, dt);
+          rig.rightArm.rotation.x = THREE.MathUtils.damp(rig.rightArm.rotation.x, -0.12, 8, dt);
+          rig.headGroup.rotation.x = THREE.MathUtils.damp(rig.headGroup.rotation.x, 0.07, 8, dt);
+          rig.headGroup.rotation.z = Math.sin(this.elapsed * 10) * 0.1;
         } else if (petT > 0) {
           rig.bodyPivot.rotation.x = 0.28;
           rig.rightArm.rotation.x = -1.1 + Math.sin(this.elapsed * 10) * 0.22;
@@ -3016,7 +3205,8 @@ export class RoomEngine {
           rig.rightArm.rotation.x = THREE.MathUtils.damp(rig.rightArm.rotation.x, -Math.sin(this.elapsed * 1.8) * 0.04, 8, dt);
           rig.leftArm.rotation.z = 0;
           rig.rightArm.rotation.z = 0;
-          rig.headGroup.rotation.z = recvPatT > 0 ? Math.sin(this.elapsed * 11) * 0.12 : Math.sin(this.elapsed * 1.1) * 0.03;
+          rig.headGroup.rotation.x = THREE.MathUtils.damp(rig.headGroup.rotation.x, 0, 8, dt);
+          rig.headGroup.rotation.z = Math.sin(this.elapsed * 1.1) * 0.03;
         }
       }
     }
